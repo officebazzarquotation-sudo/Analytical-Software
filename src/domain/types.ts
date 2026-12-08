@@ -1,0 +1,88 @@
+import type { InvoiceItem, Product, ProductCategory, ReportType } from "./products/types"
+
+export const GROUPS = ["A–D", "E–J", "K–R", "S–Z", "Other"] as const
+export type CustomerGroup = typeof GROUPS[number]
+export type AmountType = "gross" | "gst" | "net"
+export type DateFormat = "DD/MM/YYYY" | "DD MMM YYYY" | "YYYY-MM-DD"
+
+export interface Customer {
+  id: string
+  name: string
+  city: string
+}
+
+export interface InvoiceSource {
+  poNo: string
+  billDate: string
+  poDate: string
+  billNo: string
+  cd: string
+  partyName: string
+  cityName: string
+  partyGstinNo: string
+  gstAssessableAmount: number
+  stateTaxAmount: number | null
+  centralTaxAmount: number | null
+  integratedTaxAmount: number | null
+  cessAmount: number
+  billAmount: number
+}
+
+export interface Invoice {
+  customerId: string
+  source: InvoiceSource
+}
+
+export const RESPONSES = [
+  "No response", "Sufficient stock", "Requirement expected", "Quotation required",
+  "Order expected", "No requirement", "Other",
+] as const
+
+export const FOLLOW_UP_STATUSES = ["Pending", "Contacted", "Scheduled", "Completed"] as const
+
+export interface FollowUpInput {
+  contactDate: string
+  response: typeof RESPONSES[number]
+  remarks: string
+  nextDate: string
+  status: typeof FOLLOW_UP_STATUSES[number]
+}
+
+export interface FollowUpEvent extends FollowUpInput {
+  id: string
+  customerId: string
+  purchaseDate: string | null
+  reasonIds?: string[]
+}
+
+export interface Settings {
+  financialYear: number
+  amountType: AmountType
+  dateFormat: DateFormat
+  theme: "light" | "dark"
+  companyName: string
+}
+
+export interface ImportRecord {
+  id: string
+  fileName: string
+  importedAt: string
+  added: number
+  duplicates: number
+  rejected: number
+  reportType: ReportType
+}
+
+export interface DemoState {
+  version: 2
+  customers: Customer[]
+  invoices: Invoice[]
+  followUps: FollowUpEvent[]
+  imports: ImportRecord[]
+  readNotifications: string[]
+  settings: Settings
+  invoiceItems: InvoiceItem[]
+  products: Product[]
+  categories: ProductCategory[]
+  coverage: Record<ReportType, string>
+}

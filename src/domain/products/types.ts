@@ -1,0 +1,35 @@
+export const PURCHASING_NATURES = [
+  "Recurring Consumable", "Usage-Based Consumable", "Recurring Service", "Replacement-Based",
+  "Durable", "Requirement-Based", "Unclassified",
+] as const
+
+export type PurchasingNature = typeof PURCHASING_NATURES[number]
+export interface ProductCategory { id: string; name: string }
+export interface Product {
+  id: string
+  name: string
+  normalizedName: string
+  categoryId: string
+  nature: PurchasingNature
+  unit: string | null
+  active: boolean
+}
+
+export interface InvoiceItem {
+  id: string
+  invoiceBillNo: string
+  productId: string
+  quantity: number
+  ratePaise: number
+  amountPaise: number
+  source: { billNoA: string; billNoC: string; ri: string; row: number; batch: string }
+}
+
+export const REPORT_TYPES = { invoice: "Invoice Report", items: "Partywise/Itemwise Detail Report" } as const
+export type ReportType = keyof typeof REPORT_TYPES
+
+export const REASONS = [
+  "Repeat Purchase", "Customer Recovery", "Sales Decline", "Product Requirement", "Category Requirement", "New Sales Opportunity",
+] as const
+
+export interface FollowUpReason { id: string; kind: typeof REASONS[number]; detail: string }
