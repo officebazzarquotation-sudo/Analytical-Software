@@ -1,5 +1,5 @@
 import { calculateActivity } from "../../domain/customer-activity/activity"
-import { addDays, DEMO_TODAY, financialYear } from "../../domain/dates"
+import { addDays, DEMO_COVERAGE_START, DEMO_TODAY, financialYear } from "../../domain/dates"
 import type { Customer, DemoState, FollowUpEvent, Invoice } from "../../domain/types"
 import { demoProductData } from "./products"
 
@@ -52,8 +52,14 @@ export function makeInvoice(customer: Customer, billNo: string, date: string, am
   }
 }
 
+export function demoMobileNumbers(index: number): string[] {
+  if (index % 5 === 4) return []
+  const label = String(index + 1).padStart(2, "0")
+  return index % 7 === 0 ? ["DEMO-" + label + "-A", "DEMO-" + label + "-B"] : ["DEMO-" + label + "-A"]
+}
+
 export function createDemoState(): DemoState {
-  const customers = accounts.map(([name, city], index) => ({ id: "ob-" + (index + 1), name, city }))
+  const customers = accounts.map(([name, city], index) => ({ id: "ob-" + (index + 1), name, city, mobileNumbers: demoMobileNumbers(index) }))
   const invoices: Invoice[] = []
   const monthWeights = [0.78, 0.82, 0.89, 0.72, 0.94, 0.85, 1.15, 1.05, 1.22, 1.07, 1.31, 1.2]
 
@@ -61,7 +67,7 @@ export function createDemoState(): DemoState {
     const customer = customers[index]
     let date = addDays(DEMO_TODAY, -age)
     let purchase = 0
-    while (date >= "2025-12-09") {
+    while (date >= DEMO_COVERAGE_START) {
       const scale = monthWeights[Number(date.slice(5, 7)) - 1]
       const amount = Math.round((63_000 + ((index * 11_731 + purchase * 5_239) % 126_000)) * scale) * 10
       invoices.push(makeInvoice(customer, "DEMO-" + String(1001 + invoices.length), date, amount, index + purchase))
@@ -98,7 +104,7 @@ export function createDemoState(): DemoState {
   return {
     version: 2, customers, invoices, followUps, imports: [], readNotifications: [], ...demoProductData(invoices),
     settings: {
-      financialYear: financialYear(DEMO_TODAY), amountType: "net", dateFormat: "DD/MM/YYYY",
+      financialYear: financialYear(DEMO_TODAY), amountType: "gross", dateFormat: "DD/MM/YYYY",
       theme: "light", companyName: "OB Analytical Software",
     },
   }

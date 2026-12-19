@@ -22,7 +22,7 @@ function NotificationPanel() {
   const [error, setError] = useState("")
   const items = notifications(state, overview, today)
   const unread = items.filter(item => !state.readNotifications.includes(item.id))
-  const icons = { purchase: PhoneCall, today: CalendarClock, callback: CalendarClock, import: FileSpreadsheet }
+  const icons = { purchase: PhoneCall, today: CalendarClock, callback: CalendarClock, import: FileSpreadsheet, sales: FileSpreadsheet }
 
   async function markRead(ids: string[]) {
     setError("")
@@ -65,6 +65,7 @@ export function Shell() {
   const [mobileOpen, setMobileOpen] = useState(false)
   const { pathname } = useLocation()
   const { state } = useDemo()
+  const live = state.mode === "live"
   const section = "/" + (pathname.split("/")[1] ?? "")
   const current = modules.find(module => module.to === section)?.name ?? "Page not found"
   const company = state.settings.companyName
@@ -87,22 +88,25 @@ export function Shell() {
     <a className="skip-link" href="#main-content">Skip to content</a>
     {mobileOpen && <button type="button" className="mobile-scrim" aria-label="Close navigation" onClick={() => setMobileOpen(false)} />}
     <aside className="sidebar" id="primary-sidebar">
-      <Link to="/" className="brand" aria-label={company + " dashboard"} onClick={() => setMobileOpen(false)}>
-        <span className="brand-icon"><BarChart3 size={22} strokeWidth={2.4} /></span>
-        <span className="brand-text">
-          {company === "OB Analytical Software"
-            ? <><strong>OB Analytical</strong><small>SOFTWARE</small></>
-            : <strong>{company}</strong>}
-        </span>
-      </Link>
+      <div className="brand-container">
+        <Link to="/" className="brand" aria-label={company + " dashboard"} onClick={() => setMobileOpen(false)}>
+          <span className="brand-icon"><BarChart3 size={22} strokeWidth={2.4} /></span>
+          <span className="brand-text">
+            {company === "OB Analytical Software"
+              ? <><strong>OB Analytical</strong><small>SOFTWARE</small></>
+              : <strong>{company}</strong>}
+          </span>
+        </Link>
+        <span className="brand-tooltip" aria-hidden="true">{company}</span>
+      </div>
       <nav aria-label="Main navigation" className="side-navigation">
         <div className="nav-group"><span className="nav-label">Workspace</span>{links(modules.slice(0, 5))}</div>
         <div className="nav-group"><span className="nav-label">Manage</span>{links(modules.slice(5))}</div>
       </nav>
       <div className="sidebar-bottom">
-        <div className="demo-marker" title="Demo Mode · Fictional data">
+        <div className="demo-marker" title={live ? "Local workspace" : "Demo Mode · Fictional data"}>
           <span className="demo-icon"><Database size={16} /></span>
-          <span className="brand-text"><strong>Demo Mode</strong><small>Fictional data</small></span>
+          <span className="brand-text"><strong>{live ? "Local workspace" : "Demo Mode"}</strong><small>{live ? "Business data" : "Fictional data"}</small></span>
         </div>
       </div>
     </aside>
@@ -117,14 +121,14 @@ export function Shell() {
             aria-controls="primary-sidebar" aria-expanded={mobileOpen} onClick={() => setMobileOpen(!mobileOpen)}><Menu /></Button>
           <span className="topbar-divider" />
           <nav className="breadcrumbs" aria-label="Breadcrumb">
-            <span className="breadcrumb-root">Workspace</span><ChevronRight aria-hidden="true" size={13} />
+            <span className="breadcrumb-root">{section === "/import" || section === "/settings" ? "Manage" : "Workspace"}</span><ChevronRight aria-hidden="true" size={13} />
             {section !== pathname && ["/customers", "/products"].includes(section)
               ? <><Link to={section}>{current}</Link><ChevronRight size={13} aria-hidden="true" /><strong>{section === "/products" ? "Product profile" : "Customer profile"}</strong></>
               : <strong>{current}</strong>}
           </nav>
         </div>
         <div className="topbar-right">
-          <span className="topbar-demo">Demo Mode</span>
+          <span className="topbar-demo">{live ? "Local workspace" : "Demo Mode"}</span>
           <NotificationPanel />
           <span className="topbar-divider profile-divider" />
           <Link to="/settings" className="profile-avatar" title="Workspace settings" aria-label="Workspace settings">OB</Link>

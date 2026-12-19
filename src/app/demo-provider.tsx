@@ -8,8 +8,9 @@ import { createLocalRepository, STORAGE_KEY } from "@/repositories/mock/local-re
 import { customerOverview } from "@/services/selectors"
 import type { CustomerOverview } from "@/services/selectors"
 import { Button } from "@/components/ui/button"
+import { openWorkspace } from "@/repositories/local-workspace"
 
-const repository = createLocalRepository({
+const demoRepository = createLocalRepository({
   getItem: key => window.localStorage.getItem(key),
   setItem: (key, value) => window.localStorage.setItem(key, value),
 })
@@ -33,6 +34,7 @@ export function messageOf(error: unknown) {
 
 export function DemoProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<DemoState>()
+  const [repository, setRepository] = useState(demoRepository)
   const [period, setPeriod] = useState<Period>()
   const [error, setError] = useState("")
   const [recovering, setRecovering] = useState(false)
@@ -58,8 +60,8 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let active = true
     function refresh() {
-      void repository.load().then(result => {
-        if (active) load(result)
+      void openWorkspace(demoRepository).then(result => {
+        if (active) { setRepository(result.repository); load(result.state) }
       }).catch(problem => {
         if (active) setError(messageOf(problem))
       })
@@ -83,7 +85,8 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   async function recover(reset: boolean) {
     setRecovering(true)
     try {
-      load(await (reset ? repository.reset() : repository.load()))
+      if (reset) load(await demoRepository.reset())
+      else { const result = await openWorkspace(demoRepository); setRepository(result.repository); load(result.state) }
     } catch (problem) {
       setError(messageOf(problem))
     } finally {
@@ -92,16 +95,16 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   }
 
   if (error) return <main className="startup">
-    <h1>Open the demo</h1><p role="alert">{error}</p>
+    <h1>Open the workspace</h1><p role="alert">{error}</p>
     <div className="inline-actions">
       <Button onClick={() => void recover(false)} disabled={recovering}>Try again</Button>
-      <Button variant="outline" onClick={() => {
+      {error.includes("Reset the demo") && <Button variant="outline" onClick={() => {
         if (window.confirm("Replace the saved demonstration data with the original sample data?")) void recover(true)
-      }} disabled={recovering}>Restore sample data</Button>
+      }} disabled={recovering}>Restore sample data</Button>}
     </div>
   </main>
 
-  if (!state || !period) return <main className="startup" role="status">Loading demonstration data…</main>
+  if (!state || !period) return <main className="startup" role="status">Loading workspace…</main>
 
   return <DemoContext.Provider value={{
     state, overview, repository, commit: setState, period, setPeriod, today,

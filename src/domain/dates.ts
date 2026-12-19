@@ -1,5 +1,6 @@
 import type { DateFormat } from "./types"
 
+export const DEMO_COVERAGE_START = "2025-12-09"
 export const DEMO_TODAY = "2026-12-07"
 export const TIME_ZONE = "Asia/Kolkata"
 const businessDate = new Intl.DateTimeFormat("sv-SE", {

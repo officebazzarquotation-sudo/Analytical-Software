@@ -71,14 +71,15 @@ describe("customer activity", () => {
     expect(activity(dates, "2026-12-15")).toMatchObject({ overdue: 8, status: "Lapsed" })
   })
 
-  it("assigns groups using trimmed initials and an Other fallback", () => {
-    expect(["  alder", "Jan", "Rook", "Zed", "7 Stars"].map(customerGroup)).toEqual(["A–D", "E–J", "K–R", "S–Z", "Other"])
+  it("assigns groups using the first letter after numeric prefixes and punctuation", () => {
+    expect(["  alder", "Jan", "Rook", "Zed", "7 Stars", "365 Elmvale Supplies", "3A Alderwick Tools", "12 - Zenith", "123 -"].map(customerGroup))
+      .toEqual(["A–D", "E–J", "K–R", "S–Z", "S–Z", "E–J", "A–D", "S–Z", "Other"])
   })
 })
 
 it("validates callback dates and schedules", () => {
   const schema = followUpSchema(DEMO_TODAY)
-  const pending = { status: "Pending", response: "Other", remarks: "", contactDate: DEMO_TODAY, nextDate: "" }
+  const pending = { followUpBy: "Sowmiya", communicationMethod: "Phone Call", status: "Contacted", response: "Other", remarks: "", contactDate: DEMO_TODAY, nextDate: "" }
   expect(schema.safeParse(pending).success).toBe(true)
   expect(schema.safeParse({ ...pending, status: "Scheduled" }).success).toBe(false)
   expect(schema.safeParse({ ...pending, nextDate: "2026-12-06" }).success).toBe(false)

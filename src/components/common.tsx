@@ -28,7 +28,7 @@ export function Empty({ title = "No results", detail = "Try adjusting the curren
 const statusColors: Record<string, string> = {
   Active: "green", Inactive: "amber", Lapsed: "red", Pending: "amber", Contacted: "blue",
   Scheduled: "blue", Completed: "green", "Insufficient data": "gray", Ready: "green",
-  Duplicate: "amber", Invalid: "red", "On track": "green", "Purchase expected": "blue",
+  Duplicate: "amber", Invalid: "red", Rejected: "red", Unmatched: "amber", "Requires review": "amber", "On track": "green", "Purchase expected": "blue",
   "Follow-up required": "amber", "Review suggested": "blue",
 }
 

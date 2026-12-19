@@ -1,5 +1,5 @@
-import { addDays, daysBetween, monthInfo, monthKeys, periodBounds, subtractMonths } from "../domain/dates"
-import type { Period } from "../domain/dates"
+import { addDays, subtractMonths } from "../domain/dates"
+import { unclassifiedCategory } from "../domain/products/types"
 import { isRecurring, purchaseActivity, purchaseRules } from "../domain/products/activity"
 import type { FollowUpReason, Product } from "../domain/products/types"
 import type { DemoState } from "../domain/types"
@@ -10,12 +10,16 @@ export function productTransactions(state: DemoState) {
   const customers = new Map(state.customers.map(customer => [customer.id, customer]))
   const products = new Map(state.products.map(product => [product.id, product]))
   const categories = new Map(state.categories.map(category => [category.id, category]))
+  const seen = new Set<string>()
   return state.invoiceItems.flatMap(item => {
+    if (seen.has(item.id)) return []
     const invoice = invoices.get(item.invoiceBillNo)
     const product = products.get(item.productId)
     const customer = invoice && customers.get(invoice.customerId)
-    const category = product && categories.get(product.categoryId)
-    return customer && product && category && invoice ? [{ item, product, customer, category, date: invoice.source.billDate }] : []
+    if (!customer || !product || !invoice) return []
+    seen.add(item.id)
+    const category = categories.get(product.categoryId) ?? unclassifiedCategory
+    return [{ item, product, customer, category, invoice, date: invoice.source.billDate }]
   })
 }
 
@@ -26,25 +30,6 @@ export function productFilters(rows: ProductTransaction[], category: string, pro
   const account = customer.trim().toLowerCase()
   return rows.filter(row => (!category || row.category.id === category) &&
     row.product.normalizedName.includes(name) && row.customer.name.toLowerCase().includes(account))
-}
-
-export function reportingWindows(rows: ProductTransaction[], period: Period, coverage: string, today: string, knownStart?: string) {
-  const { from, to } = periodBounds(period)
-  const end = to < today ? to : today
-  const current = rows.filter(row => row.date >= from && row.date <= end)
-  const cutoff = coverage < end ? coverage : end
-  const fiscal = !period.month && !period.from && !period.to
-  const next = fiscal ? cutoff.slice(0, 7) + "-01" : addDays(end, 1)
-  const comparisonStart = fiscal ? subtractMonths(next, 1) : from
-  const comparisonEnd = addDays(next, -1)
-  const startBefore = fiscal ? subtractMonths(next, 2) : addDays(from, -daysBetween(from, next))
-  const canCompare = comparisonStart >= from && comparisonEnd >= comparisonStart && comparisonEnd <= coverage &&
-    (!fiscal || startBefore >= from) &&
-    Boolean(knownStart && startBefore >= knownStart)
-  return {
-    current, from, end, comparison: canCompare ? rows.filter(row => row.date >= comparisonStart && row.date <= comparisonEnd) : [],
-    previous: canCompare ? rows.filter(row => row.date >= startBefore && row.date < comparisonStart) : [],
-  }
 }
 
 function value(rows: ProductTransaction[]) {
@@ -63,48 +48,31 @@ export function productTotals(rows: ProductTransaction[]) {
   }
 }
 
-function growth(current: ProductTransaction[], previous: ProductTransaction[], key: (row: ProductTransaction) => string) {
-  const now = groupBy(current, key)
-  const before = groupBy(previous, key)
-  return (id: string) => {
-    const baseline = value(before.get(id) ?? [])
-    return baseline ? (value(now.get(id) ?? []) - baseline) / baseline : null
-  }
+// The demo model has one verified unit per product and no per-line unit field.
+export function productQuantity(rows: ProductTransaction[], product: Product) {
+  if (!product.unit || rows.some(row => row.product.id !== product.id)) return null
+  return rows.reduce((sum, row) => sum + row.item.quantity, 0)
 }
 
-export function productSummaries(rows: ProductTransaction[], current = rows, previous: ProductTransaction[] = []) {
-  const trend = growth(current, previous, row => row.product.id)
+export function productSummaries(rows: ProductTransaction[], previous: ProductTransaction[] = []) {
   const products = groupBy([...rows, ...previous], row => row.product.id)
   const sold = groupBy(rows, row => row.product.id)
   return [...products].map(([id, entries]) => {
     const sales = sold.get(id) ?? []
     return { ...productTotals(sales), product: entries[0].product, category: entries[0].category,
-      quantity: sales.reduce((sum, row) => sum + row.item.quantity, 0), growth: trend(id),
+      quantity: productQuantity(sales, entries[0].product),
       repeat: [...groupBy(sales, row => row.customer.id).values()].some(orders => occasions(orders) > 1),
     }
   }).sort((a, b) => b.value - a.value)
 }
 
-export function categorySummaries(rows: ProductTransaction[], current = rows, previous: ProductTransaction[] = []) {
-  const trend = growth(current, previous, row => row.category.id)
+export function categorySummaries(rows: ProductTransaction[], previous: ProductTransaction[] = []) {
   const total = value(rows)
   const sold = groupBy(rows, row => row.category.id)
   return [...groupBy([...rows, ...previous], row => row.category.id)].map(([id, entries]) => {
     const totals = productTotals(sold.get(id) ?? [])
-    return { ...totals, category: entries[0].category, growth: trend(id), share: total ? totals.value / total : 0 }
+    return { ...totals, category: entries[0].category, share: total ? totals.value / total : 0 }
   }).sort((a, b) => b.value - a.value)
-}
-
-export function productMonths(rows: ProductTransaction[], from: string, to: string) {
-  const byMonth = groupBy(rows, row => row.date.slice(0, 7))
-  return monthKeys(from, to).map(month => {
-    const entries = byMonth.get(month) ?? []
-    return { ...monthInfo(month), value: value(entries), occasions: occasions(entries) }
-  })
-}
-
-export function productQuantity(rows: ProductTransaction[], product: Product) {
-  return rows.filter(row => row.product.id === product.id).reduce((sum, row) => sum + row.item.quantity, 0)
 }
 
 export function customerPurchaseActivity(rows: ProductTransaction[], coverage: string, today: string) {
@@ -120,6 +88,7 @@ export function customerPurchaseActivity(rows: ProductTransaction[], coverage: s
     const dates = (useRecurring ? recurring : entries).map(row => row.date)
     const nature = useRecurring ? "Recurring Consumable" : entries.every(row => row.product.nature === "Durable") ? "Durable" : "Requirement-Based"
     const activity = purchaseActivity(dates, coverage, today, nature)
+    if (!coverage) return { id, name: category.name, scope: "Category" as const, entries, ...activity, decline: false }
     // A category growth signal only uses verified, equal-length time windows.
     const comparisonEnd = addDays(coverage, 1)
     const start = addDays(comparisonEnd, -90)
@@ -138,6 +107,7 @@ export function customerPurchaseActivity(rows: ProductTransaction[], coverage: s
 export type ScopedActivity = ReturnType<typeof customerPurchaseActivity>[number]
 
 export function productFollowUpReasons(activities: ScopedActivity[], coverage: string): FollowUpReason[] {
+  if (!coverage) return []
   const reasons: FollowUpReason[] = []
   for (const row of activities) {
     if (row.overdue || row.review) reasons.push({

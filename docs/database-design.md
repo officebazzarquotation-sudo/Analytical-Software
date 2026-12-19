@@ -1,11 +1,19 @@
-# Proposed PocketBase collection design
+# Follow-up interaction data and historical collection design
+
+## Phase 01.12 interaction records
+
+The local repository appends `followUpBy`, `communicationMethod`, `taskId` and `createdAt` to new interactions. Names are trimmed text and the method is Phone Call, WhatsApp or Email. The first saved interaction identifies a new task. Later interactions reuse that task ID. Continuing an applicable legacy task uses its existing interaction ID as the link. Older records can omit the new fields and retain their original contents.
+
+For the future NeonDB PostgreSQL schema, keep customer and task references, a person-name snapshot, a constrained communication method and a creation timestamp on each interaction. Keep historical attribution nullable for older imports and validate both fields for new writes. Future authentication can add a verified user reference alongside the recorded name.
+
+## Historical PocketBase proposal
 
 This design is for a future PocketBase deployment backed by its managed SQLite storage. The prototype uses the mock repository and LocalStorage.
 
 | Collection | Proposed fields and types | Responsibility |
 | --- | --- | --- |
 | `users` | Auth collection. `name` text, `role` select, `active` bool | Sign-in and roles such as administrator, analyst and follow-up staff. |
-| `customers` | `display_name`, `normalized_name`, `city` text. `group` select. Optional `source_party_key` text | Stable party identity. Link invoices and conversations to this record. |
+| `customers` | `display_name`, `normalized_name`, `city` text. `group` select. Optional `source_party_key` text and `mobile_numbers` JSON array of strings | Stable party identity. Link invoices and conversations to this record. |
 | `invoices` | `customer` and `import_run` relations. `bill_no`, `po_no`, `cd`, source `party_name`, `city_name`, `party_gstin` text. `bill_date` and `po_date` date-only text with ISO validation. Assessable, tax components, cess, bill amount and optional derived gross, GST and net fields as integer numbers in paise | Preserve Miracle source fields and import provenance. Apply the confirmed amount rules. Optional calculated fields are server-owned and rebuildable. |
 | `invoice_items` | Required `invoice`, `product` and `import_run` relations. `source_bill_no_a`, `source_bill_no_c`, `source_ri`, `source_product_name`, `source_quantity` text. `source_row` integer, `rate_paise` and `amount_paise` integer | Store validated item lines with traceability. Preserve exact decimal quantity text alongside any validated numeric projection. |
 | `products` | `name`, `normalized_name`, optional `source_product_key` text. `category` relation, `purchasing_nature` select, optional `unit` text, `active` bool | Stable product identity and independently editable category and purchasing nature. |
@@ -15,7 +23,7 @@ This design is for a future PocketBase deployment backed by its managed SQLite s
 | `customer_product_activity` | `customer`, `product` relations. Date, cadence, count and status fields as in category activity. Optional quantity statistics | Rebuildable product analysis with unit-specific evidence. |
 | `follow_ups` | `customer`, optional `owner` relations. `last_contact_on`, `next_contact_on` ISO dates. `status` select. `active_reasons` JSON with type, scope, stable key and purchase episode evidence | One coordinated operational follow-up per customer. |
 | `follow_up_history` | `follow_up`, `recorded_by` relations. `contact_on` and optional `next_contact_on` ISO dates. `response`, `status` select. `remarks` text, `reason_snapshot` JSON. Created timestamp | Append-only conversations, including which reasons were addressed. |
-| `import_history` | `imported_by` relation. `report_type`, `status` selects. `source_label`, `idempotency_key` text. Optional verified `coverage_start`, `covered_through` ISO dates. Received, added, duplicate and rejected counts as integers. Optional `summary` JSON. Created timestamp | Audit both reports and record evidence of complete coverage separately. |
+| `import_history` | `imported_by` relation. `report_type`, `status` selects. `source_label`, `idempotency_key` text. Optional verified `coverage_start`, `covered_through` ISO dates. Received, added, duplicate and rejected counts as integers. Optional `summary` JSON. Created timestamp | Audit invoice, item and contact runs. Record evidence of complete transaction coverage separately from import timestamps and latest transaction dates. |
 | `notifications` | `recipient` relation and optional `follow_up` or `import_run` relation. `type` select, `dedupe_key`, `message` text, `read_at` optional date, created timestamp | Per-user in-app alerts and read state. |
 | `settings` | `user` relation for a personal record. `financial_year_start` integer, `amount_type`, `date_format`, `theme` select, `company_display_name` text | Display preferences and workspace defaults. Shared workspace settings would require a distinct record scope. |
 

@@ -1,36 +1,48 @@
-import { createDemoState } from "../../data/demo/seed"
+import { createDemoState, demoMobileNumbers } from "../../data/demo/seed"
 import { demoProductData } from "../../data/demo/products"
 import { businessToday } from "../../domain/dates"
-import { followUpSchema } from "../../domain/follow-ups/follow-ups"
+import { followUpSchema, mobileNumbersSchema } from "../../domain/follow-ups/follow-ups"
 import type { DemoState } from "../../domain/types"
-import { PURCHASING_NATURES } from "../../domain/products/types"
-import { previewImport, previewItemImport } from "../../services/imports"
+import { PURCHASING_NATURES, unclassifiedCategory } from "../../domain/products/types"
+import { importPreview, sampleFiles } from "../../services/imports"
+import { mobileImportUpdates } from "../../services/mobile-import"
 import { customerOverview } from "../../services/selectors"
-import type { DemoRepository } from "../demo-repository"
+import type { DemoRepository, MobileEdit } from "../demo-repository"
 
 export const STORAGE_KEY = "ob-analytical-software:demo:v1"
 type LegacyState = Omit<DemoState, "version" | "products" | "categories" | "invoiceItems" | "coverage" | "imports">
   & { version: 1; imports: Omit<DemoState["imports"][number], "reportType">[] }
 
-export function createLocalRepository(storage: Pick<Storage, "getItem" | "setItem">, clock = businessToday): DemoRepository {
+export function createLocalRepository(storage: Pick<Storage, "getItem" | "setItem">, clock = businessToday, mode: "demo" | "live" = "demo"): DemoRepository {
   function read(): DemoState {
     const saved = storage.getItem(STORAGE_KEY)
-    if (!saved) return createDemoState()
+    if (!saved) {
+      if (mode === "live") throw new Error("The local workspace data is unavailable.")
+      return createDemoState()
+    }
 
     try {
       const state = JSON.parse(saved) as DemoState | LegacyState
+      if (mode === "live" && (state.version !== 2 || state.mode !== "live")) throw new Error()
       if ((state.version !== 1 && state.version !== 2) || !Array.isArray(state.invoices) || !Array.isArray(state.customers)
         || !Array.isArray(state.followUps) || !Array.isArray(state.imports)
         || !Array.isArray(state.readNotifications) || !state.settings) throw new Error()
+      const customers = state.customers.map(customer => {
+        if (customer.mobileNumbers !== undefined) return customer
+        const match = /^ob-(\d+)$/.exec(customer.id)
+        return { ...customer, mobileNumbers: match ? demoMobileNumbers(Number(match[1]) - 1) : [] }
+      })
       if (state.version === 1) return {
-        ...state, ...demoProductData(state.invoices), version: 2,
+        ...state, customers, ...demoProductData(state.invoices), version: 2,
         imports: state.imports.map(item => ({ ...item, reportType: "invoice" })),
       }
       if (!Array.isArray(state.products) || !Array.isArray(state.categories) || !Array.isArray(state.invoiceItems)
-        || !state.coverage?.invoice || !state.coverage.items) throw new Error()
-      return state
+        || typeof state.coverage?.invoice !== "string" || typeof state.coverage.items !== "string"
+        || (mode === "live" && state.mode !== "live") || (mode === "demo" && state.mode === "live")) throw new Error()
+      return { ...state, customers }
     } catch {
-      throw new Error("The saved demo data could not be read. Reset the demo to restore the sample data.")
+      throw new Error(mode === "live" ? "The local workspace data could not be read." :
+        "The saved demo data could not be read. Reset the demo to restore the sample data.")
     }
   }
 
@@ -39,11 +51,28 @@ export function createLocalRepository(storage: Pick<Storage, "getItem" | "setIte
     return state
   }
 
+  function updateMobiles(state: DemoState, customerId: string, edit: MobileEdit) {
+    const customer = state.customers.find(row => row.id === customerId)
+    if (!customer) throw new Error("Customer was not found.")
+    if (JSON.stringify(customer.mobileNumbers ?? []) !== JSON.stringify(edit.before)) {
+      throw new Error("The mobile numbers changed. Close and reopen the editor to refresh them.")
+    }
+    const mobileNumbers = mobileNumbersSchema.parse(edit.after)
+    return state.customers.map(row => row.id === customerId ? { ...row, mobileNumbers } : row)
+  }
+
   return {
     async load() { return read() },
-    async saveFollowUp(customerId, purchaseDate, input, expectedReasonIds) {
+    async saveFollowUp(customerId, purchaseDate, input, expectedReasonIds, mobileEdit, submissionId) {
       const state = read()
-      if (!state.customers.some(customer => customer.id === customerId)) throw new Error("Customer was not found.")
+      const id = "follow-up-" + (submissionId ?? state.followUps.length + 1)
+      if (submissionId) {
+        const committed = state.followUps.find(event => event.id === id)
+        if (committed?.customerId === customerId) return state
+        if (committed) throw new Error("This follow-up submission ID is already in use.")
+      }
+      if (!state.customers.some(entry => entry.id === customerId)) throw new Error("Customer was not found.")
+      const customers = mobileEdit ? updateMobiles(state, customerId, mobileEdit) : state.customers
       const today = clock()
       const data = followUpSchema(today).parse(input)
       const { activity, followUp } = customerOverview(state, today).find(row => row.customer.id === customerId)!
@@ -52,32 +81,55 @@ export function createLocalRepository(storage: Pick<Storage, "getItem" | "setIte
       if (expectedReasonIds && expectedReasonIds.slice().sort().join(",") !== followUp.allReasons.map(reason => reason.id).sort().join(",")) {
         throw new Error("This customer’s purchase recommendations changed. Close and reopen the follow-up to refresh it.")
       }
-      const id = "follow-up-" + (state.followUps.length + 1)
-      const followUps = [...state.followUps, { ...data, id, customerId, purchaseDate: activity.last, reasonIds }]
-      return write({ ...state, followUps })
+      const taskId = followUp.currentInteraction?.taskId ?? followUp.attemptId ?? id
+      const followUps = [...state.followUps, {
+        ...data, id, taskId, createdAt: new Date().toISOString(), customerId, purchaseDate: activity.last, reasonIds,
+      }]
+      return write({ ...state, customers, followUps })
+    },
+    async saveCustomerMobiles(customerId, edit) {
+      const state = read()
+      return write({ ...state, customers: updateMobiles(state, customerId, edit) })
     },
     async previewImport(type = "invoice") {
-      const state = read()
-      return type === "items" ? previewItemImport(state, clock()) : previewImport(state, clock())
+      if (mode === "live") throw new Error("Sample imports are disabled for the local workspace.")
+      return importPreview(read(), clock(), type)
     },
-    async confirmImport(type = "invoice") {
+    async confirmImport(type = "invoice", review) {
+      if (mode === "live") throw new Error("Sample imports are disabled for the local workspace.")
       const state = read()
-      const preview = type === "items" ? previewItemImport(state, clock()) : previewImport(state, clock())
-      if (!preview.added) throw new Error(type === "items" ? "There are no verified new item lines to import." : "There are no new invoices to import.")
+      const preview = importPreview(state, clock(), type)
+      if (review && JSON.stringify(preview) !== JSON.stringify(review.preview)) {
+        throw new Error("Records changed since the preview. Run Simulate Import again to review the current results.")
+      }
+      const updates = preview.reportType === "mobiles" ? mobileImportUpdates(preview, review?.replacements ?? []) : []
+      const added = preview.reportType === "mobiles" ? updates.length : preview.added
+      if (!added) throw new Error(type === "items" ? "There are no verified new item lines to import." :
+        type === "mobiles" ? "There are no mobile numbers ready to save." : "There are no new invoices to import.")
+      const replacements = added - preview.added
       const imports = [{
         id: "import-" + (state.imports.length + 1),
-        fileName: type === "items" ? "Miracle demo item details.xlsx" : "Miracle demo invoices.xlsx", importedAt: new Date().toISOString(),
-        reportType: type,
-        added: preview.added, duplicates: preview.duplicates, rejected: preview.rejected,
+        fileName: sampleFiles[type], importedAt: new Date().toISOString(), reportType: type,
+        total: preview.total, added, duplicates: preview.duplicates, rejected: preview.rejected,
+        unmatched: preview.unmatched, review: preview.review - replacements, replacements,
+        coverageThrough: preview.reportType === "mobiles" ? undefined : state.coverage[preview.reportType],
+        latestTransaction: preview.reportType === "mobiles" ? undefined : preview.latestTransaction,
       }, ...state.imports]
-      return preview.reportType === "invoice"
-        ? write({ ...state, imports, invoices: [...state.invoices, ...preview.rows.filter(row => row.status === "Ready").map(row => row.invoice)] })
-        : write({ ...state, imports, invoiceItems: [...state.invoiceItems, ...preview.rows.filter(row => row.status === "Ready").map(row => row.item)] })
+      if (preview.reportType === "invoice") {
+        return write({ ...state, imports, invoices: [...state.invoices, ...preview.rows.filter(row => row.status === "Ready").map(row => row.invoice)] })
+      }
+      if (preview.reportType === "items") {
+        return write({ ...state, imports, invoiceItems: [...state.invoiceItems, ...preview.rows.filter(row => row.status === "Ready").map(row => row.item)] })
+      }
+      const byCustomer = new Map(updates.map(row => [row.customer!.id, row.proposed]))
+      const customers = state.customers.map(customer => byCustomer.has(customer.id)
+        ? { ...customer, mobileNumbers: byCustomer.get(customer.id)! } : customer)
+      return write({ ...state, imports, customers })
     },
     async saveProduct(productId, categoryId, nature) {
       const state = read()
       if (!state.products.some(product => product.id === productId)) throw new Error("Product was not found.")
-      if (!state.categories.some(category => category.id === categoryId) || !PURCHASING_NATURES.includes(nature)) {
+      if (!(categoryId === unclassifiedCategory.id || state.categories.some(category => category.id === categoryId)) || !PURCHASING_NATURES.includes(nature)) {
         throw new Error("Choose a valid product category and purchasing nature.")
       }
       return write({ ...state, products: state.products.map(product => product.id === productId ? { ...product, categoryId, nature } : product) })
@@ -87,6 +139,9 @@ export function createLocalRepository(storage: Pick<Storage, "getItem" | "setIte
       const state = read()
       return write({ ...state, readNotifications: [...new Set([...state.readNotifications, ...ids])] })
     },
-    async reset() { return write(createDemoState()) },
+    async reset() {
+      if (mode === "live") throw new Error("The live workspace cannot be reset to sample data.")
+      return write(createDemoState())
+    },
   }
 }

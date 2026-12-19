@@ -2,7 +2,7 @@ type CsvValue = string | number
 
 export function csvText(rows: CsvValue[][]) {
   return rows.map(row => row.map(value => {
-    const safe = typeof value === "string" && /^[=+@\-\t\r]/.test(value) ? "'" + value : String(value)
+    const safe = typeof value === "string" && /^(?:[\t\r\n]|\s*[=+@\-])/u.test(value) ? "'" + value : String(value)
     return '"' + safe.replaceAll('"', '""') + '"'
   }).join(",")).join("\r\n")
 }

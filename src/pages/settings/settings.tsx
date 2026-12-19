@@ -18,7 +18,7 @@ const settingsSchema = z.object({
 })
 
 export function SettingsPage() {
-  const { state: { settings, invoices }, commit, repository, setPeriod } = useDemo()
+  const { state: { settings, invoices, mode }, commit, repository, setPeriod } = useDemo()
   const [draft, setDraft] = useState(settings)
   const [status, setStatus] = useState("")
   const [error, setError] = useState("")
@@ -56,10 +56,10 @@ export function SettingsPage() {
   }
 
   return <>
-    <PageHeader title="Settings" description="Manage display preferences and reset the local demonstration." />
+    <PageHeader title="Settings" description="Manage workspace display preferences." />
     {status && <p role="status" className="feedback success">{status}</p>}
     {error && <p role="alert" className="feedback error">{error}</p>}
-    <Panel title="Workspace preferences" description="Preferences apply to this browser.">
+    <Panel title="Workspace preferences" description={mode === "live" ? "Preferences apply to this local workspace." : "Preferences apply to this browser."}>
       <form className="settings-form form-grid" onSubmit={e => { e.preventDefault(); void save() }}>
         <Field label="Company display name"><span className="input-with-icon"><Building2 size={16} />
           <input className="control" required value={draft.companyName} maxLength={60} onChange={e => setDraft({ ...draft, companyName: e.target.value })} /></span></Field>
@@ -84,7 +84,7 @@ export function SettingsPage() {
         <div><Button type="submit" disabled={!changed || busy}>{busy ? "Saving…" : "Save preferences"}</Button></div>
       </form>
     </Panel>
-    <Panel title="Reset demonstration data" description="Restore the original fictional records and default preferences.">
+    {mode !== "live" && <Panel title="Reset demonstration data" description="Restore the original fictional records and default preferences.">
       <div className="reset-row">
         <p>This clears saved follow-up conversations, simulated imports and notification changes.</p>
         <Dialog open={resetOpen} onOpenChange={setResetOpen}>
@@ -97,6 +97,6 @@ export function SettingsPage() {
           </DialogContent>
         </Dialog>
       </div>
-    </Panel>
+    </Panel>}
   </>
 }

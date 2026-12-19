@@ -15,6 +15,10 @@ export function invoicesInPeriod(invoices: Invoice[], period: Period) {
   return invoices.filter(({ source }) => source.billDate >= from && source.billDate <= to)
 }
 
+export function uniqueInvoices(invoices: Invoice[]) {
+  return [...new Map(invoices.map(invoice => [invoice.source.billNo, invoice])).values()]
+}
+
 export function monthlySales(invoices: Invoice[], from: string, to: string) {
   return monthKeys(from, to).map(key => ({
     ...monthInfo(key),

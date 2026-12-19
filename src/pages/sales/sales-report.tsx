@@ -1,154 +1,154 @@
-import { useMemo, useState } from "react"
-import { Download } from "lucide-react"
-import type { ColumnDef } from "@tanstack/react-table"
-import { Link, useSearchParams } from "react-router-dom"
+import { useLayoutEffect, useMemo, useRef, useState } from "react"
+import { Download, RotateCcw } from "lucide-react"
+import { useSearchParams } from "react-router-dom"
 import { useDemo } from "@/app/demo-provider"
 import { Field, PageHeader, SearchField, Select } from "@/components/common"
 import { Button } from "@/components/ui/button"
+import { DataFreshness } from "@/components/data-freshness"
+import { GroupContribution, SalesTrend } from "@/components/charts/sales-charts"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { PeriodFilter } from "@/components/filters/period-filter"
-import { DataTable } from "@/components/tables/data-table"
 import { InvoiceTable } from "@/components/tables/invoice-table"
-import { periodBounds } from "@/domain/dates"
-import { amountLabels, calculateAmounts, inr, lastPurchase, summarizeInvoices } from "@/domain/financial/invoices"
-import { groupSales, invoicesInPeriod, monthlySales } from "@/domain/financial/reporting"
-import { GROUPS } from "@/domain/types"
-import type { AmountType } from "@/domain/types"
-import { downloadCsv } from "@/utils/csv"
+import { defaultPeriod, kolkataDate } from "@/domain/dates"
+import { amountLabels, inr } from "@/domain/financial/invoices"
+import { GROUPS, type AmountType } from "@/domain/types"
+import { recordedAmount, salesAnalysis, type ComparisonMode, type SalesAnalysis } from "@/services/sales-analysis"
+import { amountKeys, CustomerSalesTable, GroupSalesTables, MonthlySalesTable } from "./sales-tables"
+import { exportSales } from "./sales-export"
 
 const views = [
   ["monthly", "Monthly Sales"], ["customers", "Customer-wise Sales"], ["groups", "Group-wise Sales"], ["invoices", "Invoice Register"],
 ] as const
 
 export function SalesReport() {
-  const { state, overview, period, date } = useDemo()
+  const { state, period, setPeriod, date, today } = useDemo()
   const [params, setParams] = useSearchParams()
+  const latestParams = useRef(params)
+  useLayoutEffect(() => { latestParams.current = params }, [params])
   const tab = views.find(([key]) => key === params.get("tab"))?.[0] ?? "monthly"
-  const [search, setSearch] = useState("")
-  const [group, setGroup] = useState("")
+  const group = GROUPS.find(key => key === params.get("group")) ?? ""
+  const [customer, setCustomer] = useState("")
+  const [reference, setReference] = useState("")
   const [amountOverride, setAmountOverride] = useState<AmountType>()
-  const amount = amountOverride ?? state.settings.amountType
+  const amount = amountOverride ?? state.settings.amountType ?? "gross"
+  const [monthlyComparison, setMonthlyComparison] = useState<ComparisonMode>("none")
+  const [compareCustomers, setCompareCustomers] = useState(false)
+  const report = useMemo(() => salesAnalysis(state, period, today, {
+    customer, group, amount, reference: tab === "invoices" ? reference : "",
+    monthlyComparison: tab === "monthly" ? monthlyComparison : "none",
+    compareCustomers: tab === "customers" && compareCustomers,
+  }), [state, period, today, customer, group, amount, reference, tab, monthlyComparison, compareCustomers])
+  const { totals, range, coverage } = report
+  const exportComparison = tab === "monthly" ? monthlyComparison !== "none" : tab === "customers" && compareCustomers
+  const latestInvoiceImport = state.imports.find(entry => entry.reportType === "invoice")
 
-  const eligible = useMemo(() => overview.filter(row => (
-    (!group || row.group === group) && row.customer.name.toLowerCase().includes(search.trim().toLowerCase())
-  )), [overview, group, search])
-  const invoices = useMemo(() => {
-    const ids = new Set(eligible.map(row => row.customer.id))
-    return invoicesInPeriod(state.invoices, period)
-      .filter(invoice => ids.has(invoice.customerId))
-      .sort((a, b) => b.source.billDate.localeCompare(a.source.billDate))
-  }, [eligible, period, state.invoices])
-  const totals = summarizeInvoices(invoices)
-  const { from, to } = periodBounds(period)
-  const months = monthlySales(invoices, from, to)
-  const monthRows = invoices.length ? months : []
-  const groups = groupSales(state.customers, invoices).filter(row => !group || row.group === group)
-  const groupRows = invoices.length ? groups : []
-  const accounts = eligible.flatMap(row => {
-    const rows = invoices.filter(invoice => invoice.customerId === row.customer.id)
-    if (!rows.length) return []
-    return [{
-      ...row.customer,
-      last: lastPurchase(row.invoices),
-      ...summarizeInvoices(rows),
-      months: monthlySales(rows, from, to),
-    }]
-  })
-
-  type Totals = ReturnType<typeof summarizeInvoices>
-  function moneyColumn<T extends Totals>(key: AmountType, label: string): ColumnDef<T> {
-    return {
-      id: key, accessorFn: row => row[key], header: label,
-      cell: ({ getValue }) => <span className={key === amount ? "strong-number" : ""}>{inr(Number(getValue()))}</span>,
+  function updateReport(changes: { tab?: string; group?: string }) {
+    const next = new URLSearchParams(latestParams.current)
+    for (const [key, value] of Object.entries(changes)) {
+      if (value) next.set(key, value)
+      else next.delete(key)
     }
+    latestParams.current = next
+    setParams(next, { replace: true })
   }
 
-  const monthlyColumns: ColumnDef<typeof months[number]>[] = [
-    { header: "Month", accessorKey: "key", cell: ({ row }) => <strong>{row.original.label}</strong> },
-    moneyColumn("gross", "Gross Amount"), moneyColumn("gst", "GST Amount"), moneyColumn("net", "Net Amount"),
-    { header: "Invoice Count", accessorKey: "invoiceCount" }, { header: "Customer Count", accessorKey: "customerCount" },
-  ]
-
-  const accountColumns: ColumnDef<typeof accounts[number]>[] = [
-    { header: "Customer Name", accessorKey: "name", cell: ({ row }) => <Link className="table-link" to={"/customers/" + row.original.id}>{row.original.name}</Link> },
-    moneyColumn(amount, "Total " + amountLabels[amount]),
-    { header: "Invoice Count", accessorKey: "invoiceCount" },
-    { header: "Last Purchase Date", accessorKey: "last", cell: ({ row }) => date(row.original.last) },
-    ...months.map((month, index): ColumnDef<typeof accounts[number]> => ({
-      id: month.key, header: month.short + " " + month.key.slice(2, 4),
-      accessorFn: row => row.months[index][amount], cell: ({ getValue }) => inr(Number(getValue())),
-    })),
-  ]
-
-  const groupColumns: ColumnDef<typeof groups[number]>[] = [
-    { header: "Customer Group", accessorKey: "group", cell: ({ row }) => <strong>{row.original.group}</strong> },
-    moneyColumn(amount, amountLabels[amount] + " Amount"),
-    { header: "Share of Sales", accessorFn: row => totals[amount] ? row[amount] / totals[amount] : 0,
-      cell: ({ getValue }) => (Number(getValue()) * 100).toFixed(1) + "%" },
-    { header: "Invoice Count", accessorKey: "invoiceCount" }, { header: "Customer Count", accessorKey: "customerCount" },
-  ]
-
-  function exportCsv() {
-    if (tab === "monthly") downloadCsv("ob-monthly-sales.csv", [
-      ["Month", "Gross Amount (INR)", "GST Amount (INR)", "Net Amount (INR)", "Invoice Count", "Customer Count"],
-      ...months.map(row => [row.label, row.gross / 100, row.gst / 100, row.net / 100, row.invoiceCount, row.customerCount]),
-      ["Total", totals.gross / 100, totals.gst / 100, totals.net / 100, totals.invoiceCount, totals.customerCount],
-    ])
-    if (tab === "customers") downloadCsv("ob-customer-sales.csv", [
-      ["Customer Name", "Total " + amountLabels[amount] + " (INR)", "Invoice Count", "Last Purchase Date", ...months.map(month => month.label + " (INR)")],
-      ...accounts.map(row => [row.name, row[amount] / 100, row.invoiceCount, date(row.last), ...row.months.map(month => month[amount] / 100)]),
-      ["Total", totals[amount] / 100, totals.invoiceCount, "", ...months.map(month => month[amount] / 100)],
-    ])
-    if (tab === "groups") downloadCsv("ob-group-sales.csv", [
-      ["Customer Group", amountLabels[amount] + " Amount (INR)", "Share (%)", "Invoice Count", "Customer Count"],
-      ...groups.map(row => [row.group, row[amount] / 100, totals[amount] ? (row[amount] / totals[amount] * 100).toFixed(2) : 0, row.invoiceCount, row.customerCount]),
-      ["Total", totals[amount] / 100, totals[amount] ? 100 : 0, totals.invoiceCount, totals.customerCount],
-    ])
-    if (tab === "invoices") downloadCsv("ob-invoice-register.csv", [
-      ["Bill No", "Bill Date", "Customer", "City", "Gross Amount (INR)", "GST Amount (INR)", "Net Amount (INR)"],
-      ...invoices.map(({ source }) => {
-        const values = calculateAmounts(source)
-        return [source.billNo, date(source.billDate), source.partyName, source.cityName, values.gross / 100, values.gst / 100, values.net / 100]
-      }),
-    ])
+  function clearFilters() {
+    setPeriod(defaultPeriod(state.settings.financialYear))
+    setCustomer("")
+    setReference("")
+    setAmountOverride(undefined)
+    setMonthlyComparison("none")
+    setCompareCustomers(false)
+    updateReport({ group: "" })
   }
 
-  return <>
-    <PageHeader title="Sales Analysis" description="Analyse sales by month, customer, group or individual invoice."
-      actions={<Button onClick={exportCsv} disabled={!invoices.length}><Download /> Export CSV</Button>} />
+  function openMonth(month: SalesAnalysis["months"][number]) {
+    const fullMonth = month.slice.from === month.calendar.from && month.slice.to === month.calendar.to
+    setPeriod({ ...period, month: fullMonth ? month.key : "", from: fullMonth ? "" : month.slice.from, to: fullMonth ? "" : month.slice.to })
+    setReference("")
+    updateReport({ tab: "invoices" })
+  }
+
+  const chart = report.months.map(month => ({
+    ...month, coverageNote: month.coverage === "Complete" ? undefined : month.coverage + " coverage",
+    gross: recordedAmount(month.gross, month.coverage, month.invoiceCount),
+    gst: recordedAmount(month.gst, month.coverage, month.invoiceCount),
+    net: recordedAmount(month.net, month.coverage, month.invoiceCount),
+  }))
+  const hasTotals = coverage === "Complete" || totals.invoiceCount > 0
+  const metrics = [
+    ...amountKeys.map((key, i) => ({ label: ["Gross Sales", "GST Amount", "Net Sales"][i], value: hasTotals ? inr(totals[key]) : "—", key })),
+    { label: "Total Invoices", value: hasTotals ? totals.invoiceCount.toLocaleString("en-IN") : "—", key: "invoiceCount" },
+    { label: "Unique Customers", value: hasTotals ? totals.customerCount.toLocaleString("en-IN") : "—", key: "customerCount" },
+  ]
+
+  return <div className="sales-analysis">
+    <PageHeader title="Sales Analysis" description="Analyse sales performance by month, customer, customer group and invoice."
+      actions={<Button onClick={() => exportSales(report, tab, amount, date, exportComparison)}
+        disabled={tab === "invoices" && !totals.invoiceCount}><Download /> Export CSV</Button>} />
+    <DataFreshness scope="invoice" />
     <section className="filter-panel report-filters" aria-label="Sales report filters">
-      <PeriodFilter />
+      <div className="sales-period">
+        <PeriodFilter hideReset />
+        <p className="sales-note">Reporting period <strong>{date(range.from)} – {date(range.to)}</strong></p>
+      </div>
       <div className="secondary-filters">
-        <Field label="Customer"><SearchField value={search} onChange={setSearch} /></Field>
-        <Field label="Customer group"><Select value={group} onChange={e => setGroup(e.target.value)}><option value="">All groups</option>
-          {GROUPS.map(item => <option key={item}>{item}</option>)}</Select></Field>
-        <Field label="Amount type"><Select value={amount} onChange={e => setAmountOverride(e.target.value as AmountType)}>
-          <option value="gross">Gross</option><option value="gst">GST</option><option value="net">Net</option>
+        <Field label="Customer"><SearchField value={customer} onChange={setCustomer} /></Field>
+        <Field label="Customer group"><Select value={group} onChange={e => updateReport({ group: e.target.value })}>
+          <option value="">All groups</option>{GROUPS.map(item => <option key={item}>{item}</option>)}
         </Select></Field>
+        <Field label="Amount type"><Select value={amount} onChange={e => setAmountOverride(e.target.value as AmountType)}>
+          <option value="gross">Gross Amount</option><option value="gst">GST Amount</option><option value="net">Net Amount</option>
+        </Select></Field>
+        {tab === "monthly" && <Field label="Monthly comparison"><Select value={monthlyComparison} onChange={e => setMonthlyComparison(e.target.value as ComparisonMode)}>
+          <option value="none">No Comparison</option><option value="month">Previous Month</option>
+          <option value="year">Previous Financial Year</option>
+        </Select></Field>}
+        {tab === "customers" && <Field label="Customer comparison"><Select value={compareCustomers ? "year" : "none"} onChange={e => setCompareCustomers(e.target.value === "year")}>
+          <option value="none">No Comparison</option><option value="year">Previous Financial Year</option>
+        </Select></Field>}
+        {tab === "invoices" && <Field label="Bill or PO number"><SearchField label="Search bill or PO number" value={reference} onChange={setReference} /></Field>}
+        <Button type="button" variant="ghost" onClick={clearFilters}><RotateCcw /> Clear Filters</Button>
+      </div>
+      <div className="sales-coverage-note sales-note">
+        <span>{coverage === "Complete" ? "Complete coverage for selected dates." : coverage === "Partial"
+          ? "Partial coverage. Amounts show recorded invoices only." : coverage === "Future"
+            ? "Future period. No confirmed figures are available." : "Coverage is unavailable for selected dates."}</span>
+        <span>Latest successful invoice import: {latestInvoiceImport ? date(kolkataDate(new Date(latestInvoiceImport.importedAt))) : "None recorded"}</span>
       </div>
     </section>
 
+    <dl className="sales-summary" aria-label="Filtered sales summary">{metrics.map(metric => <div key={metric.key} className="metric">
+      <dt>{metric.label}</dt><dd className="metric-number" data-sales-metric={metric.key}>{metric.value}</dd>
+    </div>)}</dl>
+
     <section className="panel report-panel">
-      <Tabs value={tab} onValueChange={value => setParams({ tab: value }, { replace: true })}>
+      <Tabs value={tab} onValueChange={value => updateReport({ tab: value })}>
         <div className="tabs-heading"><TabsList variant="line" aria-label="Sales views">{views.map(([key, label]) =>
           <TabsTrigger key={key} value={key}>{label}</TabsTrigger>)}</TabsList></div>
         <div className="report-total"><span>{totals.invoiceCount} invoices · {totals.customerCount} customers</span>
-          <span>{amountLabels[amount]} amount <strong>{inr(totals[amount])}</strong></span></div>
+          <span>{amountLabels[amount]} amount <strong>{hasTotals ? inr(totals[amount]) : "—"}</strong></span></div>
         <TabsContent value="monthly">
-          <DataTable caption="Monthly sales" data={monthRows} columns={monthlyColumns} pageSize={12}
-            footer={<tr><th scope="row">Total</th><td>{inr(totals.gross)}</td><td>{inr(totals.gst)}</td><td>{inr(totals.net)}</td><td>{totals.invoiceCount}</td><td>{totals.customerCount}</td></tr>} />
+          <MonthlySalesTable report={report} amount={amount} compare={monthlyComparison !== "none"} onMonth={openMonth} />
+          <div className="sales-subheading"><h2>Monthly Sales Trend</h2></div>
+          {chart.some(month => month[amount] !== null)
+            ? <SalesTrend months={chart} amount={amount} showCoverage />
+            : <p className="sales-note sales-chart-note">No confirmed or recorded figures to plot for the selected dates.</p>}
         </TabsContent>
         <TabsContent value="customers">
-          <DataTable caption="Customer-wise sales" data={accounts} columns={accountColumns}
-            footer={<tr><th scope="row">Total</th><td>{inr(totals[amount])}</td><td>{totals.invoiceCount}</td><td>—</td>
-              {months.map(month => <td key={month.key}>{inr(month[amount])}</td>)}</tr>} />
+          <p className="sales-note sales-chart-note">A dash indicates unavailable data. Last purchase uses all invoice history through the business day.</p>
+          <CustomerSalesTable report={report} amount={amount} compare={compareCustomers} />
         </TabsContent>
         <TabsContent value="groups">
-          <DataTable caption="Group-wise sales" data={groupRows} columns={groupColumns}
-            footer={<tr><th scope="row">Total</th><td>{inr(totals[amount])}</td><td>{totals[amount] ? "100%" : "0%"}</td><td>{totals.invoiceCount}</td><td>{totals.customerCount}</td></tr>} />
+          <GroupSalesTables report={report} amount={amount} onGroup={nextGroup => updateReport({ tab: "customers", group: nextGroup })}
+            exportMatrix={() => exportSales(report, "groups", amount, date, false, true)} />
+          {totals[amount] > 0 && report.groups.every(row => row[amount] >= 0) && <div className="sales-group-chart">
+            <div className="sales-subheading"><h2>{amountLabels[amount]} Sales Contribution</h2></div>
+            <GroupContribution groups={report.groups} amount={amount} />
+          </div>}
         </TabsContent>
-        <TabsContent value="invoices"><InvoiceTable invoices={invoices} amount={amount} /></TabsContent>
+        <TabsContent value="invoices"><InvoiceTable invoices={report.invoices} amount={amount} register /></TabsContent>
       </Tabs>
     </section>
-  </>
+  </div>
 }

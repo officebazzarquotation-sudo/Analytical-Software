@@ -5,10 +5,18 @@ import { addDays, DEMO_TODAY } from "../../src/domain/dates"
 import { calculateAmounts, summarizeInvoices } from "../../src/domain/financial/invoices"
 import { purchaseActivity } from "../../src/domain/products/activity"
 import { createLocalRepository, STORAGE_KEY } from "../../src/repositories/mock/local-repository"
-import { categorySummaries, productSummaries, productTransactions } from "../../src/services/product-analytics"
+import { categorySummaries, customerPurchaseActivity, productFollowUpReasons, productSummaries, productTransactions } from "../../src/services/product-analytics"
 import { customerOverview } from "../../src/services/selectors"
 
 describe("product sales and purchasing", () => {
+  it("shows verified purchase history without forecasting when item coverage is unconfirmed", () => {
+    const records = productTransactions(createDemoState()).filter(row => row.customer.id === "ob-1")
+    const activity = customerPurchaseActivity(records, "", DEMO_TODAY)
+    expect(activity.length).toBeGreaterThan(0)
+    expect(activity.every(row => row.last && row.occasions > 0 && !row.overdue && row.cycle === null && row.since === null)).toBe(true)
+    expect(productFollowUpReasons(activity, "")).toEqual([])
+  })
+
   it("reconciles fixture item amounts to every invoice gross and preserves decimal quantities", () => {
     const state = createDemoState()
     const rows = productTransactions(state)
@@ -83,9 +91,9 @@ describe("storage and item detail imports", () => {
   it("rejects unmatched lines, retains repeated product lines, and leaves company sales unchanged", async () => {
     const { open } = fakeStorage()
     const repository = open()
-    expect(await repository.previewImport("items")).toMatchObject({ added: 0, duplicates: 1, rejected: 10 })
+    expect(await repository.previewImport("items")).toMatchObject({ added: 0, duplicates: 1, unmatched: 10, rejected: 0 })
     const invoiceState = await repository.confirmImport("invoice")
-    expect(await repository.previewImport("items")).toMatchObject({ added: 9, duplicates: 1, rejected: 1 })
+    expect(await repository.previewImport("items")).toMatchObject({ added: 9, duplicates: 1, unmatched: 1, rejected: 0 })
     const result = await repository.confirmImport("items")
     const totals = summarizeInvoices(invoiceState.invoices)
     expect(summarizeInvoices(result.invoices)).toEqual(totals)
@@ -96,7 +104,7 @@ describe("storage and item detail imports", () => {
     expect(productSummaries(productTransactions(result)).reduce((sum, row) => sum + row.value, 0)).toBe(totals.gross)
     expect(result.imports.map(record => record.reportType)).toEqual(["items", "invoice"])
     expect(result.coverage).toEqual(invoiceState.coverage)
-    expect(await open().previewImport("items")).toMatchObject({ added: 0, duplicates: 10, rejected: 1 })
+    expect(await open().previewImport("items")).toMatchObject({ added: 0, duplicates: 10, unmatched: 1, rejected: 0 })
     await expect(open().confirmImport("items")).rejects.toThrow("no verified new item lines")
   })
 
@@ -105,13 +113,18 @@ describe("storage and item detail imports", () => {
     const { products, categories, invoiceItems, coverage, ...previous } = createDemoState()
     expect(products.length + categories.length + invoiceItems.length).toBeGreaterThan(0)
     expect(coverage.invoice).toBe(DEMO_TODAY)
-    const saved = { ...previous, version: 1, invoices: [...previous.invoices, importFixture()[0]],
+    const customers = previous.customers.map(customer => ({
+      ...customer, mobileNumbers: customer.id === "ob-2" ? [] : undefined,
+    }))
+    const saved = { ...previous, customers, version: 1, invoices: [...previous.invoices, importFixture()[0]],
       readNotifications: ["legacy-notice"], settings: { ...previous.settings, theme: "dark" },
       imports: [{ id: "legacy-import", fileName: "Demo invoices", importedAt: "2026-12-07T07:00:00Z", added: 1, duplicates: 0, rejected: 0 }] }
     memory.set(STORAGE_KEY, JSON.stringify(saved))
     const migrated = await open().load()
     expect(migrated).toMatchObject({ version: 2, invoices: saved.invoices, followUps: saved.followUps, settings: saved.settings,
       readNotifications: saved.readNotifications, imports: [{ ...saved.imports[0], reportType: "invoice" }] })
+    expect(migrated.customers[0].mobileNumbers).toEqual(["DEMO-01-A", "DEMO-01-B"])
+    expect(migrated.customers[1].mobileNumbers).toEqual([])
     expect(migrated.invoiceItems.every(item => item.invoiceBillNo !== "DEMO-IMP-001")).toBe(true)
     await open().saveProduct("paper", "pantry", "Requirement-Based")
     const restored = await open().load()

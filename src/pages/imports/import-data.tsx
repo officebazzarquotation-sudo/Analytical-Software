@@ -1,170 +1,176 @@
 import { useRef, useState } from "react"
-import type { ReactNode } from "react"
-import { useSearchParams } from "react-router-dom"
-import { Check, Clock3, Download, FileSpreadsheet, Info, UploadCloud, X } from "lucide-react"
+import { kolkataDate } from "@/domain/dates"
+import { Link, useSearchParams } from "react-router-dom"
+import { Check, Download, FileSpreadsheet, Info, UploadCloud, X } from "lucide-react"
 import { messageOf, useDemo } from "@/app/demo-provider"
-import { Empty, PageHeader, Panel, Status } from "@/components/common"
+import { PageHeader, Panel } from "@/components/common"
 import { Button } from "@/components/ui/button"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { DataFreshness } from "@/components/data-freshness"
 import { importFixture } from "@/data/demo/seed"
-import { kolkataDate, TIME_ZONE } from "@/domain/dates"
-import { calculateAmounts, inr, invoiceColumns, invoiceSourceValues } from "@/domain/financial/invoices"
-import type { DemoRepository } from "@/repositories/demo-repository"
+import { invoiceColumns, invoiceSourceValues } from "@/domain/financial/invoices"
+import { REPORT_TYPES, type ReportType } from "@/domain/products/types"
+import { previewItemImport, sampleFiles, type ImportPreview } from "@/services/imports"
 import { downloadCsv } from "@/utils/csv"
-import { REPORT_TYPES } from "@/domain/products/types"
-import type { ReportType } from "@/domain/products/types"
-import { previewItemImport } from "@/services/imports"
+import { ImportPreviewPanel } from "./import-preview"
+import { ImportHistory } from "./import-history"
 
-type Preview = Awaited<ReturnType<DemoRepository["previewImport"]>>
-const importTime = new Intl.DateTimeFormat("en-IN", { timeStyle: "short", timeZone: TIME_ZONE })
+const reportOptions = Object.keys(REPORT_TYPES) as ReportType[]
+
+const reports = {
+  invoice: { frequency: "Recurring", description: "Invoice totals and tax from Miracle for sales and customer activity.",
+    unit: "invoices", to: "/sales", link: "View Sales Analysis" },
+  items: { frequency: "Recurring", description: "Product transactions from Miracle for product, category and customer purchase reports. Import the matching Invoice Report first.",
+    unit: "item lines", to: "/products", link: "View Product Analysis" },
+  mobiles: { frequency: "One-time setup", description: "Match PARTY NAME to an existing customer and import MOBILE. Use follow-ups for day-to-day edits.",
+    unit: "customer contact lists", to: "/customers", link: "View Customer Analysis" },
+} as const
 
 export function ImportData() {
   const [params, setParams] = useSearchParams()
-  const report = params.get("report") === "items" ? "items" : "invoice"
-  return <ReportImport key={report} report={report} selector={
-    <Tabs value={report} onValueChange={value => setParams(value === "items" ? { report: value } : {}, { replace: true })}>
-      <div className="tabs-heading panel analytics-tabs"><TabsList variant="line" aria-label="Miracle report type">
-        <TabsTrigger value="invoice">{REPORT_TYPES.invoice}</TabsTrigger>
-        <TabsTrigger value="items">{REPORT_TYPES.items}</TabsTrigger>
-      </TabsList></div>
-    </Tabs>
-  } />
+  const report = reportOptions.find(type => type === params.get("report")) ?? "invoice"
+  const { state, today, date } = useDemo()
+  const contactRun = state.imports.find(run => run.reportType === "mobiles")
+
+  function downloadTemplate() {
+    const invoices = importFixture(today)
+    if (report === "items") {
+      downloadCsv("miracle-fictional-item-detail-template.csv", [
+        ["Bill No (A)", "Bill Date", "Bill No (C)", "Product Name", "R/I", "Qty", "Rate", "Product Amount"],
+        ...previewItemImport(state, today).rows.slice(0, 9).flatMap(({ item, product, invoice }, index) => {
+          const sample = invoice ?? invoices.find(row => row.source.billNo === item.invoiceBillNo)!
+          const line = [item.source.billNoA, sample.source.billDate, item.source.billNoC, product?.name ?? "",
+            item.source.ri, item.quantity, item.ratePaise / 100, item.amountPaise / 100]
+          return index % 3 === 0 ? [[sample.source.partyName], line] : [line]
+        }),
+      ])
+    } else {
+      downloadCsv("miracle-fictional-invoice-template.csv", [invoiceColumns, ...invoices.slice(0, 3).map(invoice => invoiceSourceValues(invoice.source))])
+    }
+  }
+
+  if (state.mode === "live") return <div className="import-page">
+    <PageHeader title="Import Data" description="Review the reports loaded into this local workspace." />
+    <DataFreshness />
+    <ImportHistory />
+  </div>
+
+  return <div className="import-page">
+    <PageHeader title="Import Data" description="Import business reports and update sales, product and customer analysis."
+      actions={report !== "mobiles" && <Button variant="outline" onClick={downloadTemplate}><Download /> Sample CSV template</Button>} />
+    <div className="feedback info"><Info size={17} /><span><strong>Demo Mode.</strong> Validation runs on a built-in fictional sample.
+      Selected workbooks are never opened, uploaded or saved. Their name and size appear only in this session.</span></div>
+    <Panel title="Select report type" className="report-panel">
+      <Tabs value={report} onValueChange={value => setParams(value === "invoice" ? {} : { report: value }, { replace: true })}>
+        <div className="tabs-heading"><TabsList variant="line" aria-label="Import report type">
+          {reportOptions.map(type => <TabsTrigger key={type} value={type}>{REPORT_TYPES[type]}</TabsTrigger>)}
+        </TabsList></div>
+      </Tabs>
+      <div className="import-report-info">
+        <p><strong>{reports[report].frequency}</strong> · XLS or XLSX</p>
+        <p>{reports[report].description}</p>
+        {report === "mobiles" && <p>{contactRun
+          ? "Initial mobile number setup completed on " + date(kolkataDate(new Date(contactRun.importedAt))) + ". You can run a reviewed correction."
+          : "Initial mobile number setup has not been performed."}</p>}
+      </div>
+    </Panel>
+    {report !== "mobiles" && <DataFreshness scope={report} />}
+    <ReportImport key={report} report={report} />
+    <ImportHistory />
+  </div>
 }
 
-function ReportImport({ report, selector }: { report: ReportType; selector: ReactNode }) {
-  const { state, date, repository, commit, today } = useDemo()
-  const isItems = report === "items"
-  const history = state.imports.filter(item => item.reportType === report)
-  const units = isItems ? "item lines" : "invoices"
-  const [filename, setFilename] = useState("")
+function fileSize(bytes: number) {
+  if (bytes < 1024) return bytes + " B"
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB"
+  return (bytes / (1024 * 1024)).toFixed(1) + " MB"
+}
+
+function ReportImport({ report }: { report: ReportType }) {
+  const { repository, commit } = useDemo()
+  const [file, setFile] = useState<{ name: string; size: number }>()
   const [dragging, setDragging] = useState(false)
-  const [preview, setPreview] = useState<Preview>()
+  const [preview, setPreview] = useState<ImportPreview>()
+  const [replacements, setReplacements] = useState<number[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const [result, setResult] = useState("")
+  const locked = useRef(false)
   const input = useRef<HTMLInputElement>(null)
 
-  function chooseFile(file?: File) {
-    if (!file) return
+  function clearPreview() {
     setPreview(undefined)
+    setReplacements([])
+    setError("")
+  }
+
+  function chooseFile(selected?: File) {
+    if (!selected || locked.current) return
+    clearPreview()
     setResult("")
-    if (!/\.xlsx?$/i.test(file.name)) {
+    if (!/\.xlsx?$/i.test(selected.name)) {
       setError("Choose an XLS or XLSX workbook.")
-      setFilename("")
+      setFile(undefined)
       return
     }
-    setError("")
-    setFilename(file.name)
+    setFile({ name: selected.name, size: selected.size })
   }
 
   async function simulate() {
-    setBusy(true); setError(""); setResult(""); setPreview(undefined)
+    if (locked.current) return
+    locked.current = true
+    clearPreview()
+    setBusy(true)
+    setResult("")
     try { setPreview(await repository.previewImport(report)) }
     catch (problem) { setError(messageOf(problem)) }
-    finally { setBusy(false) }
+    finally { locked.current = false; setBusy(false) }
   }
 
   async function confirm() {
-    setBusy(true); setError("")
+    if (!preview || locked.current) return
+    locked.current = true
+    setBusy(true)
+    setError("")
     try {
-      const next = await repository.confirmImport(report)
+      const next = await repository.confirmImport(report, { preview, replacements })
       commit(next)
-      setResult(next.imports[0].added + " fictional " + units + " added. " +
-        (isItems ? "Product and category analysis has been updated." : "Sales and purchase activity have been updated."))
-      setPreview(undefined); setFilename("")
+      const run = next.imports[0]
+      const excluded = (run.total ?? preview.total) - run.added
+      setResult(run.added + " fictional " + reports[report].unit + (report === "mobiles" ? " updated" : " added") +
+        " · " + excluded + " excluded.")
+      setPreview(undefined)
+      setReplacements([])
+      setFile(undefined)
     } catch (problem) { setError(messageOf(problem)) }
-    finally { setBusy(false) }
-  }
-
-  function downloadTemplate() {
-    if (isItems) {
-      const invoices = importFixture(today)
-      const selected = previewItemImport(state, today).rows.slice(0, 9)
-      downloadCsv("miracle-fictional-item-detail-template.csv", [
-        ["Bill No (A)", "Bill Date", "Bill No (C)", "Product Name", "R/I", "Qty", "Rate", "Product Amount"],
-        ...selected.flatMap(({ item }, index) => {
-          const invoice = invoices.find(row => row.source.billNo === item.invoiceBillNo)!
-          const product = state.products.find(entry => entry.id === item.productId)
-          const line = [item.source.billNoA, invoice.source.billDate, item.source.billNoC, product?.name ?? "",
-            item.source.ri, item.quantity, item.ratePaise / 100, item.amountPaise / 100]
-          return index % 3 === 0 ? [[invoice.source.partyName], line] : [line]
-        }),
-      ])
-      return
-    }
-    downloadCsv("miracle-fictional-invoice-template.csv", [
-      invoiceColumns, ...importFixture(today).slice(0, 3).map(invoice => invoiceSourceValues(invoice.source)),
-    ])
+    finally { locked.current = false; setBusy(false) }
   }
 
   return <>
-    <PageHeader title="Import Data" description={isItems ? "Match product lines to verified invoices for product and category reporting." :
-      "Preview the Miracle invoice workflow with a fictional sample batch."}
-      actions={<Button variant="outline" onClick={downloadTemplate}><Download /> Sample CSV template</Button>} />
-    {selector}
-    <div className="feedback info"><Info size={17} /><span>Simulation only. Each report previews a built-in fictional sample.
-      {isItems && " Confirm the Invoice Report sample first to link its item detail lines."}</span></div>
-    <DataFreshness scope={report} />
-    {error && <p className="feedback error" role="alert">{error}</p>}
-    {result && <p className="feedback success" role="status"><Check size={17} />{result}</p>}
-
-    <Panel title={REPORT_TYPES[report]} description="Choose an Excel export or run the simulation with the built-in sample. Workbook contents stay on your device.">
+    {!preview && error && <p className="feedback error" role="alert">{error}</p>}
+    {result && <p className="feedback success" role="status"><Check size={17} /><span>{result}{" "}
+      <Link className="text-link" to={reports[report].to}>{reports[report].link}</Link></span></p>}
+    <Panel title="Upload, validate and preview" description={"Selected report · " + REPORT_TYPES[report]}>
       <div className={"drop-zone" + (dragging ? " dragging" : "")}
         onDragOver={event => { event.preventDefault(); if (!busy) setDragging(true) }}
         onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false) }}
-        onDrop={event => { event.preventDefault(); setDragging(false); if (!busy) chooseFile(event.dataTransfer.files[0]) }}>
+        onDrop={event => { event.preventDefault(); setDragging(false); chooseFile(event.dataTransfer.files[0]) }}>
         <span className="drop-icon"><UploadCloud size={24} /></span>
         <strong>Drag and drop an Excel file here</strong>
-        <p>Supported formats <b>XLS</b> and <b>XLSX</b></p>
+        <p>Choose a file to try the upload step, or simulate with the built-in sample.</p>
         <input ref={input} type="file" className="sr-only" aria-label="Select an Excel workbook" tabIndex={-1} accept=".xls,.xlsx"
           onChange={event => { chooseFile(event.target.files?.[0]); event.target.value = "" }} />
-        <Button type="button" variant="outline" disabled={busy} onClick={() => input.current?.click()}><FileSpreadsheet /> Select file</Button>
-        {filename && <div className="selected-file"><span>{filename}</span>
-          <Button variant="ghost" size="icon-xs" aria-label="Remove selected file" onClick={() => { setFilename(""); setPreview(undefined) }} disabled={busy}><X /></Button></div>}
+        <Button type="button" variant="outline" disabled={busy} onClick={() => input.current?.click()}>
+          <FileSpreadsheet /> {file ? "Select different file" : "Select file"}
+        </Button>
+        {file && <div className="selected-file"><span>{file.name} · {fileSize(file.size)}</span>
+          <Button variant="ghost" size="icon-xs" aria-label="Remove selected file" onClick={() => { setFile(undefined); clearPreview() }} disabled={busy}><X /></Button>
+        </div>}
       </div>
       <div className="panel-actions"><Button onClick={() => void simulate()} disabled={busy}><UploadCloud /> {busy && !preview ? "Preparing preview…" : "Simulate Import"}</Button></div>
     </Panel>
-
-    {preview && <Panel title="Import preview" description={"Review validation and duplicate checks before adding " + units + "."}
-      action={<Button onClick={() => void confirm()} disabled={busy || !preview.added}>{busy ? "Importing…" : "Confirm Import"}</Button>}>
-      <div className="import-summary">
-        <span><Status>Ready</Status><strong>{preview.added}</strong> new {units}</span>
-        <span><Status>Duplicate</Status><strong>{preview.duplicates}</strong> skipped</span>
-        <span><Status>Invalid</Status><strong>{preview.rejected}</strong> rejected</span>
-      </div>
-      <div className="table-scroll" role="region" aria-label="Import preview" tabIndex={0}>
-        {preview.reportType === "invoice" ? <table className="data-table">
-          <caption className="sr-only">Validation results for fictional invoices</caption>
-          <thead><tr><th>Bill No</th><th>Bill Date</th><th>Customer</th><th>Net Amount</th><th>Validation</th><th>Details</th></tr></thead>
-          <tbody>{preview.rows.map(({ invoice: { source }, status, message }, index) => <tr key={index}>
-            <td>{source.billNo || "—"}</td><td>{date(source.billDate)}</td><td>{source.partyName}</td>
-            <td>{inr(calculateAmounts(source).net)}</td><td><Status>{status}</Status></td><td>{message}</td>
-          </tr>)}</tbody>
-        </table> : <table className="data-table">
-          <caption className="sr-only">Validation results for fictional item details</caption>
-          <thead><tr><th>Bill No (A)</th><th>Bill No (C)</th><th>Product</th><th>Qty</th><th>Product Amount</th><th>Validation</th><th>Details</th></tr></thead>
-          <tbody>{preview.rows.map(({ item, status, message }) => <tr key={item.id}>
-            <td>{item.source.billNoA}</td><td>{item.source.billNoC}</td>
-            <td>{state.products.find(product => product.id === item.productId)?.name ?? item.productId}</td>
-            <td>{item.quantity}</td><td>{inr(item.amountPaise)}</td><td><Status>{status}</Status></td><td>{message}</td>
-          </tr>)}</tbody>
-        </table>}
-      </div>
-    </Panel>}
-
-    <Panel title="Import history" description="Confirmed simulations from this browser.">
-      {history.length === 0 ? <Empty title="No imports yet" detail="Confirmed simulated imports for this report will be listed here." /> :
-        <div className="table-scroll">
-          <table className="data-table"><caption className="sr-only">Simulated import history</caption>
-            <thead><tr><th>Source</th><th>Imported at (IST)</th><th>Added</th><th>Duplicates</th><th>Rejected</th></tr></thead>
-            <tbody>{history.map(item => <tr key={item.id}>
-              <td><span className="inline-actions"><FileSpreadsheet size={15} />{item.fileName}</span></td>
-              <td><span className="inline-actions"><Clock3 size={14} />{date(kolkataDate(new Date(item.importedAt)))} · {importTime.format(new Date(item.importedAt))}</span></td>
-              <td>{item.added}</td><td>{item.duplicates}</td><td>{item.rejected}</td>
-            </tr>)}</tbody>
-          </table>
-        </div>}
-    </Panel>
+    {preview && <ImportPreviewPanel preview={preview} fileName={file?.name ?? sampleFiles[report]}
+      replacements={replacements} setReplacements={setReplacements} busy={busy} error={error}
+      onConfirm={() => void confirm()} onCancel={clearPreview} />}
   </>
 }

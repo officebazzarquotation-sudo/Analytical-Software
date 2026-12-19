@@ -3,7 +3,7 @@ import { GROUPS } from "../types"
 import type { CustomerGroup, Invoice } from "../types"
 
 export function customerGroup(name: string): CustomerGroup {
-  const letter = name.trim().charAt(0).toUpperCase()
+  const letter = name.match(/[A-Za-z]/)?.[0].toUpperCase() ?? ""
   if (letter >= "A" && letter <= "D") return GROUPS[0]
   if (letter >= "E" && letter <= "J") return GROUPS[1]
   if (letter >= "K" && letter <= "R") return GROUPS[2]

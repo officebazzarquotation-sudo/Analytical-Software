@@ -4,9 +4,9 @@ import { flexRender, getCoreRowModel, getPaginationRowModel, getSortedRowModel, 
 import type { ColumnDef, SortingState } from "@tanstack/react-table"
 import { Empty, Pagination, SortIcon } from "@/components/common"
 
-export function DataTable<T>({ data, columns, caption, pageSize = 10, footer, emptyDetail, onRowClick }: {
+export function DataTable<T>({ data, columns, caption, pageSize = 10, footer, emptyDetail, emptyContent, onRowClick, tableClassName }: {
   data: T[]; columns: ColumnDef<T>[]; caption: string; pageSize?: number; footer?: ReactNode;
-  emptyDetail?: string; onRowClick?: (value: T) => void;
+  emptyDetail?: string; emptyContent?: ReactNode; tableClassName?: string; onRowClick?: (value: T) => void;
 }) {
   const [sorting, setSorting] = useState<SortingState>([])
   const table = useReactTable({
@@ -18,7 +18,7 @@ export function DataTable<T>({ data, columns, caption, pageSize = 10, footer, em
 
   return <>
     <div className="table-scroll" tabIndex={0} role="region" aria-label={caption}>
-      <table className="data-table">
+      <table className={["data-table", tableClassName].filter(Boolean).join(" ")}>
         <caption className="sr-only">{caption}</caption>
         <thead>
           {table.getHeaderGroups().map(group => <tr key={group.id}>
@@ -44,7 +44,7 @@ export function DataTable<T>({ data, columns, caption, pageSize = 10, footer, em
         {data.length > 0 && footer && <tfoot>{footer}</tfoot>}
       </table>
     </div>
-    {data.length === 0 && <Empty detail={emptyDetail} />}
+    {data.length === 0 && (emptyContent ?? <Empty detail={emptyDetail} />)}
     {data.length > pageSize && <Pagination count={data.length} index={table.getState().pagination.pageIndex} size={pageSize}
       onPrev={table.previousPage} onNext={table.nextPage} />}
   </>

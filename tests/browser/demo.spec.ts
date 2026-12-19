@@ -1,3 +1,4 @@
+import { recordContact } from "./record-contact"
 import { expect, test } from "@playwright/test"
 import { readFile } from "node:fs/promises"
 
@@ -29,14 +30,14 @@ test("dashboard and sales reports share date filters, sort invoice data, and exp
   await expect(page.getByRole("link", { name: "Asterfen Trading" })).toBeVisible()
   await page.getByRole("searchbox").clear()
   await page.getByRole("tab", { name: "Group-wise Sales" }).click()
-  await page.getByLabel("Customer group").selectOption("S–Z")
+  await page.getByRole("combobox", { name: "Customer group" }).selectOption("S–Z")
   await page.getByLabel("Amount type").selectOption("gst")
   await expect(page.getByRole("button", { name: "GST Amount", exact: true })).toBeVisible()
-  await expect(page.getByRole("cell", { name: "S–Z", exact: true })).toBeVisible()
+  await expect(page.getByRole("table", { name: "Group-wise sales" }).getByRole("cell", { name: "S–Z", exact: true })).toBeVisible()
   const download = page.waitForEvent("download")
   await page.getByRole("button", { name: "Export CSV" }).click()
   const file = await download
-  expect(file.suggestedFilename()).toBe("ob-group-sales.csv")
+  expect(file.suggestedFilename()).toBe("ob-group-sales-2026-11-10_to_2026-11-24-gst.csv")
   expect(await readFile((await file.path())!, "utf8")).toContain("GST Amount (INR)")
   await page.getByRole("tab", { name: "Invoice Register" }).click()
   await page.getByRole("button", { name: "Bill Date", exact: true }).click()
@@ -48,7 +49,7 @@ test("dashboard and sales reports share date filters, sort invoice data, and exp
   expect(errors).toEqual([])
 })
 
-test("searches customers, saves a callback, retains history, and returns due callbacks to Pending", async ({ page }) => {
+test("searches customers, saves a callback, retains history, and returns due callbacks to Quotation & Order", async ({ page }) => {
   await page.goto("/customers")
   await page.getByLabel("No purchase for").selectOption("6")
   await expect(page.getByText("No results")).toBeVisible()
@@ -60,7 +61,9 @@ test("searches customers, saves a callback, retains history, and returns due cal
   await page.getByRole("button", { name: "Update Follow-up" }).click()
   await page.getByLabel("Customer Response").selectOption("Order expected")
   await page.getByLabel("Remarks").fill("Call after stock review.")
+  await page.getByRole("combobox", { name: "Status", exact: true }).selectOption("Scheduled")
   await page.getByLabel("Next Follow-up Date").fill("2026-12-10")
+  await recordContact(page.getByRole("dialog"))
   await page.getByRole("button", { name: "Save follow-up" }).click()
   await expect(page.getByText("Call after stock review.")).toBeVisible()
   await expect(page.locator(".profile-identity")).toContainText("Lapsed")
@@ -73,11 +76,12 @@ test("searches customers, saves a callback, retains history, and returns due cal
   await page.getByRole("tab", { name: /^Scheduled/ }).click()
   await expect(page.getByRole("link", { name: "Cedarvale Components" })).toBeVisible()
   await page.clock.setFixedTime(new Date("2026-12-10T05:00:00Z"))
-  await page.goto("/follow-ups?tab=pending")
+  await page.goto("/follow-ups?tab=quotation-order")
   await page.getByRole("searchbox").fill("Cedarvale")
   await expect(page.getByRole("link", { name: "Cedarvale Components" })).toBeVisible()
   await page.getByRole("button", { name: "Update Follow-up" }).click()
   await page.getByRole("combobox", { name: "Status", exact: true }).selectOption("Completed")
+  await recordContact(page.getByRole("dialog"))
   await page.getByRole("button", { name: "Save follow-up" }).click()
   await expect(page.getByText("No results")).toBeVisible()
   await page.getByRole("tab", { name: /^Completed/ }).click()
@@ -104,8 +108,8 @@ test("simulates workbook import, updates the dashboard, reads notices, saves pre
   await page.locator(".drop-zone").dispatchEvent("drop", { dataTransfer })
   await expect(page.getByText("dropped-demo.xls")).toBeVisible()
   await page.getByRole("button", { name: "Simulate Import" }).click()
-  await expect(page.locator(".import-summary")).toContainText("1 skipped")
-  await expect(page.locator(".import-summary")).toContainText("1 rejected")
+  await expect(page.locator(".import-summary > span").filter({ hasText: "Duplicate" }).getByText("1", { exact: true })).toBeVisible()
+  await expect(page.locator(".import-summary > span").filter({ hasText: "Rejected" }).getByText("1", { exact: true })).toBeVisible()
   await page.getByRole("button", { name: "Confirm Import" }).click()
   await expect(page.getByRole("status")).toContainText("3 fictional invoices added")
   await page.getByRole("button", { name: "Simulate Import" }).click()
@@ -117,6 +121,9 @@ test("simulates workbook import, updates the dashboard, reads notices, saves pre
   await page.keyboard.press("Escape")
   await page.getByRole("link", { name: "Dashboard", exact: true }).click()
   await expect(count).toHaveText(String(initial + 3))
+  await expect(page.getByText("Invoice coverage through 07/12/2026", { exact: true })).toBeVisible()
+  await expect(page.getByText(/Most recent successful import: Invoice Report/)).toBeVisible()
+  await expect(page.getByText(/Invoices awaiting verified item details: 3/)).toBeVisible()
   await page.goto("/customers/ob-4")
   await expect(page.locator(".profile-identity")).toContainText("Active")
   await page.getByRole("link", { name: "Settings", exact: true }).click()

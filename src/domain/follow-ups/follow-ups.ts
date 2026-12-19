@@ -1,10 +1,22 @@
 import { z } from "zod"
 import type { Activity } from "../customer-activity/activity"
-import { FOLLOW_UP_STATUSES, RESPONSES } from "../types"
+import { COMMUNICATION_METHODS, FOLLOW_UP_STATUSES, RESPONSES } from "../types"
 import type { Customer, FollowUpEvent } from "../types"
 import type { FollowUpReason } from "../products/types"
+import { isSalesResponse, operationalTab } from "./workflow"
+
+export const mobileNumbersSchema = z.array(z.string().trim().max(32).refine(value =>
+  /^DEMO-\d+-[A-Z]$/.test(value) || (/^\+?[\d ().-]+$/.test(value) && /^\d{7,15}$/.test(value.replace(/\D/g, ""))),
+  "Enter a mobile number using 7–15 digits and optional formatting."
+)).transform(numbers => [...new Set(numbers)])
+
+export function parseMobileNumbers(text: string) {
+  return mobileNumbersSchema.safeParse(text.split(/[\n,]+/).map(value => value.trim()).filter(Boolean))
+}
 
 export const followUpSchema = (today: string) => z.object({
+  followUpBy: z.string({ error: "Select a person." }).trim().min(1, "Select a person or enter a name.").max(100, "Use 100 characters or fewer."),
+  communicationMethod: z.enum(COMMUNICATION_METHODS, { error: "Select a communication method." }),
   contactDate: z.iso.date({ error: "Enter a valid contact date." }).refine(date => date <= today, "Contact date cannot be in the future."),
   response: z.enum(RESPONSES),
   remarks: z.string().trim().max(500, "Use 500 characters or fewer."),
@@ -14,15 +26,18 @@ export const followUpSchema = (today: string) => z.object({
   if (item.status === "Scheduled" && !item.nextDate) {
     context.addIssue({ code: "custom", path: ["nextDate"], message: "Enter a callback date for a scheduled follow-up." })
   }
-  if (item.nextDate && item.nextDate < item.contactDate) {
-    context.addIssue({ code: "custom", path: ["nextDate"], message: "Callback cannot be before the contact date." })
+  if (item.status === "Scheduled" && item.nextDate && item.nextDate <= today) {
+    context.addIssue({ code: "custom", path: ["nextDate"], message: "Choose a future callback date." })
   }
-  if (item.status === "Completed" && item.nextDate) {
-    context.addIssue({ code: "custom", path: ["nextDate"], message: "Clear the callback date or choose an open status." })
+  if (item.status !== "Scheduled" && item.nextDate) {
+    context.addIssue({ code: "custom", path: ["nextDate"], message: "Choose Scheduled to assign a callback date." })
+  }
+  if (item.status === "Pending") {
+    context.addIssue({ code: "custom", path: ["status"], message: "A saved attempt must be Contacted, Scheduled or Completed." })
   }
 })
 
-export function buildFollowUp(customer: Customer, activity: Activity, events: FollowUpEvent[], today: string, scoped: FollowUpReason[] = []) {
+export function buildFollowUp(customer: Customer, activity: Activity, events: FollowUpEvent[], today: string, scoped: FollowUpReason[] = [], incompleteInvoiceHistory = false) {
   const history = events.filter(event => event.customerId === customer.id)
   const latest = history.at(-1)
   const reasons = [...scoped]
@@ -32,30 +47,45 @@ export function buildFollowUp(customer: Customer, activity: Activity, events: Fo
     detail: "The customer’s overall purchase cycle is overdue.",
   })
   const open = reasons.filter(reason => {
+    if (incompleteInvoiceHistory && reason.id.startsWith("customer:")) return false
     const event = history.findLast(event => event.reasonIds?.includes(reason.id) ||
       (!event.reasonIds && reason.id === "customer:" + event.purchaseDate))
     return event?.status !== "Completed"
   })
-  const current = history.findLast(event => event.reasonIds?.length
-    ? reasons.some(reason => event.reasonIds?.includes(reason.id))
-    : event.purchaseDate === activity.last)
+  const applies = latest && (latest.reasonIds?.length
+    ? reasons.some(reason => latest.reasonIds?.includes(reason.id))
+    : latest.purchaseDate === activity.last)
+  const activeSales = latest && latest.status !== "Completed" && isSalesResponse(latest.response)
+  const current = latest?.status === "Completed" && open.length ? null : applies || activeSales ? latest : null
   const lastContact = history.reduce<string | null>((date, event) => (
     !date || event.contactDate > date ? event.contactDate : date
   ), null)
-  const resolvedByPurchase = Boolean(latest && !current && !open.length && !reasons.length)
-  const nextDate = current?.nextDate || null
-  const status = resolvedByPurchase
-    ? "Completed"
-    : current?.status === "Completed" && open.length ? "Pending"
-    : nextDate && (nextDate > today || current?.status === "Scheduled")
-      ? "Scheduled"
-      : current?.status ?? "Pending"
+  const nextDate = current?.nextDate && z.iso.date().safeParse(current.nextDate).success ? current.nextDate : null
+  const tab = operationalTab(current ?? null, Boolean(nextDate && nextDate > today))
+  const status = tab === "completed" ? "Completed" : tab === "scheduled" ? "Scheduled" : current ? "Contacted" : "Pending"
+  const visible = Boolean(open.length || current)
 
   return {
-    customer, activity, lastContact, nextDate, status, resolvedByPurchase, reasons: open, allReasons: reasons,
-    visible: Boolean(reasons.length || latest),
-    immediate: status !== "Completed" && (nextDate ? nextDate <= today : Boolean(open.length || current)),
+    customer, activity, lastContact, latestResponse: current?.response ?? null, nextDate, status, tab,
+    callbackDue: Boolean(nextDate && nextDate <= today && tab !== "completed"),
+    attemptId: current?.id, currentInteraction: current ?? null,
+    previousContact: Boolean(latest), incompleteInvoiceHistory, reasons: open, allReasons: reasons,
+    visible,
+    immediate: visible && tab !== "completed" && tab !== "scheduled",
   }
 }
 
 export type FollowUpRow = ReturnType<typeof buildFollowUp>
+
+export function followUpQueues(rows: FollowUpRow[]) {
+  const all = rows.filter(row => row.visible)
+  return {
+    all,
+    immediate: all.filter(row => row.immediate),
+    "to-contact": all.filter(row => row.tab === "to-contact"),
+    "in-progress": all.filter(row => row.tab === "in-progress"),
+    "quotation-order": all.filter(row => row.tab === "quotation-order"),
+    scheduled: all.filter(row => row.tab === "scheduled"),
+    completed: all.filter(row => row.tab === "completed"),
+  }
+}

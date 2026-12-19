@@ -14,8 +14,12 @@ const tooltipStyle = {
   fontSize: 12, boxShadow: "0 6px 16px #0f172a12",
 }
 
-export function SalesTrend({ months, amount, label = "Monthly sales trend" }: { months: Months; amount: AmountType; label?: string }) {
-  if (!months.some(month => month.invoiceCount)) return <Empty title="No invoices in this period" detail="Choose a different reporting period to see a trend." />
+type SalesPoint = Omit<Months[number], AmountType> & Record<AmountType, number | null> & { coverageNote?: string }
+
+export function SalesTrend({ months, amount, label = "Monthly sales trend", showCoverage = false }: {
+  months: SalesPoint[]; amount: AmountType; label?: string; showCoverage?: boolean
+}) {
+  if (!showCoverage && !months.some(month => month.invoiceCount)) return <Empty title="No invoices in this period" detail="Choose a different reporting period to see a trend." />
   return <div className="chart-frame trend-chart" role="group" aria-label={label + ", " + amountLabels[amount] + " amounts in INR"}>
     <ResponsiveContainer width="100%" height="100%" minWidth={0} initialDimension={{ width: 350, height: 240 }}>
       <AreaChart data={months} margin={{ left: 0, right: 12, top: 12, bottom: 0 }}>
@@ -23,9 +27,12 @@ export function SalesTrend({ months, amount, label = "Monthly sales trend" }: { 
         <XAxis dataKey="short" tick={axis} tickLine={false} axisLine={false} tickMargin={11} minTickGap={14} />
         <YAxis tickFormatter={chartInr} tick={axis} tickLine={false} axisLine={false} width={58} />
         <Tooltip contentStyle={tooltipStyle} formatter={value => [inr(Number(value)), amountLabels[amount] + " sales"]}
-          labelFormatter={(_, items) => items[0]?.payload?.label ?? ""} />
+          labelFormatter={(_, items) => {
+            const point = items[0]?.payload as SalesPoint | undefined
+            return point?.coverageNote ? point.label + " · " + point.coverageNote : point?.label ?? ""
+          }} />
         <Area type="monotone" dataKey={amount} stroke={colors[0]} strokeWidth={2.5}
-          dot={months.length === 1 ? { r: 4, fill: colors[0] } : false}
+          dot={months.length === 1 || showCoverage ? { r: showCoverage ? 3 : 4, fill: colors[0] } : false}
           activeDot={{ r: 5, strokeWidth: 2, stroke: "var(--card)", fill: colors[0] }}
           fill={colors[0]} fillOpacity={0.095} isAnimationActive={false} />
       </AreaChart>
@@ -88,10 +95,12 @@ export function ContributionChart({ entries, label, amountLabel }: {
 }
 
 export function MetricTrend({ data, series, label, money = false }: {
-  data: { short: string; label: string; [key: string]: string | number }[]
+  data: { short: string; label: string; coverageNote?: string; [key: string]: string | number | null | undefined }[]
   series: { key: string; name: string }[]; label: string; money?: boolean
 }) {
-  if (!data.some(point => series.some(item => Number(point[item.key]) > 0))) return <Empty title="No purchases in this period" />
+  if (!data.some(point => series.some(item => typeof point[item.key] === "number" && point[item.key] !== 0))) {
+    return <Empty title={data.some(point => point.coverageNote) ? "No recorded sales to display" : "No purchases in this period"} />
+  }
   return <div className="chart-frame trend-chart" role="group" aria-label={label}>
     <ResponsiveContainer width="100%" height="100%" minWidth={0} initialDimension={{ width: 350, height: 240 }}>
       <LineChart data={data} margin={{ left: 0, right: 20, top: 12, bottom: 8 }}>
@@ -99,7 +108,10 @@ export function MetricTrend({ data, series, label, money = false }: {
         <XAxis dataKey="short" tick={axis} tickLine={false} axisLine={false} tickMargin={8} />
         <YAxis tick={axis} tickFormatter={money ? chartInr : undefined} tickLine={false} axisLine={false} width={58} />
         <Tooltip contentStyle={tooltipStyle} formatter={value => money ? inr(Number(value)) : Number(value).toLocaleString("en-IN")}
-          labelFormatter={(_, items) => items[0]?.payload?.label ?? ""} />
+          labelFormatter={(_, items) => {
+            const point = items[0]?.payload
+            return point?.coverageNote ? point.label + " · " + point.coverageNote : point?.label ?? ""
+          }} />
         {series.length > 1 && <Legend wrapperStyle={{ fontSize: 11 }} />}
         {series.map((item, index) => <Line key={item.key} dataKey={item.key} name={item.name} stroke={colors[index % colors.length]}
           strokeDasharray={index >= colors.length ? "5 4" : undefined} strokeWidth={2} dot={data.length === 1} isAnimationActive={false} />)}

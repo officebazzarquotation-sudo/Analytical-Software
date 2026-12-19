@@ -17,13 +17,16 @@ export function purchaseActivity(history: string[], coverage: string, today: str
   const dates = [...new Set(history.filter(date => date <= today))].sort()
   const last = dates.at(-1) ?? null
   const asOf = coverage < today ? coverage : today
-  const since = last ? Math.max(0, daysBetween(last, asOf)) : null
+  const since = last && coverage ? Math.max(0, daysBetween(last, asOf)) : null
   const intervals = dates.slice(1).map((date, index) => daysBetween(dates[index], date))
     .slice(-purchaseRules.recentIntervals).sort((a, b) => a - b)
   const median = intervals.length ? percentile(intervals, 0.5) : null
   const variation = median === null ? null : percentile(intervals, 0.75) - percentile(intervals, 0.25)
   const base = { last, since, occasions: dates.length, variation, cycle: null as number | null,
     start: null as string | null, end: null as string | null, overdue: false }
+
+  if (!coverage) return { ...base, review: false, pattern: "Insufficient history", status: "Insufficient history",
+    recommendation: "Complete item report coverage is not confirmed." }
 
   if (!isRecurring(nature)) {
     const review = dates.length >= 3 && since !== null && median !== null && since > Math.max(120, 2 * median)

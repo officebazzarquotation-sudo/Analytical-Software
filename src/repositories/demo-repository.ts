@@ -1,12 +1,17 @@
 import type { DemoState, FollowUpInput, Settings } from "../domain/types"
-import type { previewImport, previewItemImport } from "../services/imports"
+import type { ImportPreview } from "../services/imports"
 import type { PurchasingNature, ReportType } from "../domain/products/types"
+
+export interface MobileEdit { before: string[]; after: string[] }
+
+export interface ImportReview { preview: ImportPreview; replacements?: number[] }
 
 export interface DemoRepository {
   load(): Promise<DemoState>
-  saveFollowUp(customerId: string, purchaseDate: string | null, input: FollowUpInput, expectedReasonIds?: string[]): Promise<DemoState>
-  previewImport(reportType?: ReportType): Promise<ReturnType<typeof previewImport> | ReturnType<typeof previewItemImport>>
-  confirmImport(reportType?: ReportType): Promise<DemoState>
+  saveFollowUp(customerId: string, purchaseDate: string | null, input: FollowUpInput, expectedReasonIds?: string[], mobileEdit?: MobileEdit, submissionId?: string): Promise<DemoState>
+  saveCustomerMobiles(customerId: string, edit: MobileEdit): Promise<DemoState>
+  previewImport(reportType?: ReportType): Promise<ImportPreview>
+  confirmImport(reportType?: ReportType, review?: ImportReview): Promise<DemoState>
   saveProduct(productId: string, categoryId: string, nature: PurchasingNature): Promise<DemoState>
   saveSettings(settings: Settings): Promise<DemoState>
   markNotificationsRead(ids: string[]): Promise<DemoState>

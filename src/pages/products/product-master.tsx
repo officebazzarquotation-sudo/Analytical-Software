@@ -5,10 +5,15 @@ import { Field, Select, Status } from "@/components/common"
 import { DataTable } from "@/components/tables/data-table"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { PURCHASING_NATURES } from "@/domain/products/types"
+import { PURCHASING_NATURES, unclassifiedCategory } from "@/domain/products/types"
 import type { Product, PurchasingNature } from "@/domain/products/types"
 import { Link } from "react-router-dom"
 import { productUrl } from "./product-links"
+
+export function isUnclassified(product: Product, categories: { id: string }[]) {
+  return product.nature === "Unclassified" || product.categoryId === unclassifiedCategory.id ||
+    !categories.some(category => category.id === product.categoryId)
+}
 
 export function ProductMaster({ products }: { products: Product[] }) {
   const { state, repository, commit } = useDemo()
@@ -16,17 +21,16 @@ export function ProductMaster({ products }: { products: Product[] }) {
   const [feedback, setFeedback] = useState("")
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
-  const categoryName = (id: string) => state.categories.find(category => category.id === id)?.name ?? "—"
+  const categoryName = (id: string) => state.categories.find(category => category.id === id)?.name ?? unclassifiedCategory.name
 
   const columns: ColumnDef<Product>[] = [
-    { header: "Product ID", accessorKey: "id" },
     { header: "Product Name", accessorKey: "name", cell: ({ row }) =>
       <Link className="table-link" to={productUrl(row.original.id)}>{row.original.name}</Link> },
-    { header: "Normalized Name", accessorKey: "normalizedName" },
     { header: "Category", accessorFn: product => categoryName(product.categoryId) },
     { header: "Purchasing Nature", accessorKey: "nature" },
     { header: "Unit", accessorKey: "unit", cell: ({ row }) => row.original.unit ?? "Unknown" },
-    { header: "Status", accessorKey: "active", cell: ({ row }) => <Status>{row.original.active ? "Active" : "Inactive"}</Status> },
+    { header: "Classification Status", accessorFn: product => isUnclassified(product, state.categories) ? "Needs classification" : "Classified",
+      cell: ({ getValue }) => <Status>{String(getValue())}</Status> },
     { header: "Action", id: "edit", cell: ({ row }) => <Button size="sm" variant="outline"
       onClick={() => { setEditing(row.original); setFeedback(""); setError("") }}>Edit<span className="sr-only"> {row.original.name}</span></Button> },
   ]
@@ -35,7 +39,8 @@ export function ProductMaster({ products }: { products: Product[] }) {
     setBusy(true)
     setError("")
     try {
-      commit(await repository.saveProduct(product.id, product.categoryId, product.nature))
+      const category = state.categories.some(category => category.id === product.categoryId) ? product.categoryId : unclassifiedCategory.id
+      commit(await repository.saveProduct(product.id, category, product.nature))
       setFeedback(product.name + " updated.")
       setEditing(undefined)
     } catch (problem) { setError(messageOf(problem)) }
@@ -44,14 +49,16 @@ export function ProductMaster({ products }: { products: Product[] }) {
 
   return <>
     {feedback && <p className="feedback success" role="status">{feedback}</p>}
-    <div className="table-tools"><span>Catalogue filters use category and product name.</span></div>
     <DataTable data={products} columns={columns} caption="Product master" />
     <Dialog open={Boolean(editing)} onOpenChange={open => { if (!open && !busy) setEditing(undefined) }}>
       {editing && <DialogContent>
         <DialogHeader><DialogTitle>Edit {editing.name}</DialogTitle>
           <DialogDescription>Set the product category and how customers typically purchase this item.</DialogDescription></DialogHeader>
         <form className="form-grid" onSubmit={event => { event.preventDefault(); void save(editing) }}>
-          <Field label="Category"><Select value={editing.categoryId} onChange={event => setEditing({ ...editing, categoryId: event.target.value })}>
+          <Field label="Product name"><input className="control" value={editing.name} readOnly /></Field>
+          {editing.unit && <Field label="Verified unit"><input className="control" value={editing.unit} readOnly /></Field>}
+          <Field label="Category"><Select value={state.categories.some(category => category.id === editing.categoryId) ? editing.categoryId : unclassifiedCategory.id} onChange={event => setEditing({ ...editing, categoryId: event.target.value })}>
+            {!state.categories.some(category => category.id === unclassifiedCategory.id) && <option value={unclassifiedCategory.id}>Unclassified</option>}
             {state.categories.map(category => <option key={category.id} value={category.id}>{category.name}</option>)}
           </Select></Field>
           <Field label="Purchasing nature"><Select value={editing.nature} onChange={event => setEditing({ ...editing, nature: event.target.value as PurchasingNature })}>

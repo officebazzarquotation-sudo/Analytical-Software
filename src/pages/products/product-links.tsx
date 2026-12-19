@@ -2,7 +2,8 @@ import { Link } from "react-router-dom"
 import { Empty } from "@/components/common"
 
 export const categoryUrl = (id: string, tab = "categories") => "/products?tab=" + tab + "&category=" + encodeURIComponent(id)
-export const productUrl = (id: string) => "/products/" + encodeURIComponent(id)
+export const productUrl = (id: string, customer = "") => "/products/" + encodeURIComponent(id) +
+  (customer ? "?customer=" + encodeURIComponent(customer) : "")
 
 export function RankedList({ rows, empty = "No products match this view." }: {
   rows: { name: string; to: string; value: string; detail?: string }[]; empty?: string

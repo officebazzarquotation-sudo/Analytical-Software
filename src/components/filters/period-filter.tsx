@@ -7,7 +7,7 @@ import { Field, Select } from "@/components/common"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 
-export function PeriodFilter({ compact = false }: { compact?: boolean }) {
+export function PeriodFilter({ compact = false, resetLabel = "Clear dates", hideReset = false }: { compact?: boolean; resetLabel?: string; hideReset?: boolean }) {
   const { state, date, period, setPeriod } = useDemo()
   const [rangeOpen, setRangeOpen] = useState(false)
   const [range, setRange] = useState({ from: "", to: "" })
@@ -60,7 +60,7 @@ export function PeriodFilter({ compact = false }: { compact?: boolean }) {
         </PopoverContent>
       </Popover>
     </div>
-    {(period.month || period.from || period.to || period.year !== state.settings.financialYear) &&
-      <Button variant="ghost" className="filter-reset" onClick={() => setPeriod(defaultPeriod(state.settings.financialYear))}><RotateCcw /> Clear dates</Button>}
+    {!hideReset && (period.month || period.from || period.to || period.year !== state.settings.financialYear) &&
+      <Button variant="ghost" className="filter-reset" onClick={() => setPeriod(defaultPeriod(state.settings.financialYear))}><RotateCcw /> {resetLabel}</Button>}
   </div>
 }
