@@ -16,17 +16,21 @@ Open [http://localhost:5173](http://localhost:5173). Vite prints the selected UR
 1. Open **Dashboard** to review financial-year totals and the immediate calling list.
 2. Open **Sales Analysis** for invoice-based reports and **Product Analysis** for item, category and customer purchasing views. Export all matching rows from Product-wise Analysis, Category-wise Analysis, Purchase Activity, and the customer and transaction tabs of product profiles.
 3. In **Customer Analysis**, open **Asterfen Trading**. Compare its active account status with overdue stationery in **Purchase Activity**. Use **Edit Mobile Number** to update contact details without logging a conversation.
-4. Open **Follow-up Report** to see the reasons together. Use **Update Follow-up** to select the person and communication method, record a response, or schedule a callback. Use the **Last Contact** column and attribution filters to review the current interaction.
+4. Open **Follow-up Management** to see daily work, search customers and open the customer workspace. The pencil opens **Record Follow-up**. The same drawer has verified non-financial **Purchase History**, **Conversation History**, and mobile editing. Use **More Filters** for attribution, response and callback dates.
 5. In **Import Data**, simulate and confirm **Invoice Report** to add three fictional invoices. Then simulate and confirm **Partywise/Itemwise Detail Report** to link nine fictional item lines to those invoices. Use **Customer Mobile Numbers** for initial contact setup. Existing lists require individual replacement approval.
 6. In **Settings**, change display preferences or use **Reset demo data** to restore the original records.
 
 ## Phase 01 progress
 
+Phase 01.15 groups daily follow-up work into six shortcuts and six operational tabs. Record an explicit person, method and response, then review the recommended action and destination stage. A callback can be scheduled for today or a later date. See the [follow-up rules](docs/business-rules.md#follow-up-handling).
+
+Phase 01.13 adds **Import New Report** to the live local workspace. Select the Miracle report type and an XLS or XLSX file, choose worksheets, and use **Validate & Preview** before **Confirm Import**. When importing new periods, import the invoices first so the item lines can match them. See the [Excel import rules and storage limits](docs/business-rules.md#local-excel-import).
+
 Phase 01.11 adds To Contact, In Progress, Quotation & Order, Scheduled, Completed and All queues. The editor suggests a next action and status based on the response. The Dashboard and notifications use the same current task classification. Existing local workspace snapshots need no conversion.
 
 Phase 01.02 refined the follow-up layout, contact editing and filters. Phase 01.03 adds six period KPIs, sales charts, customer activity, follow-up queues, and ranked product and category summaries to the Dashboard. Reporting dates are shared with Sales Analysis and Product Analysis. Clearing Dashboard filters restores the preferred financial year.
 
-Phase 01.08 finalized the three simulated Import Data workflows with validation previews, explicit mobile replacement review and persistent import history. Phase 01.07 finalized the Follow-up Report calling workflow and verified callback, history, filter and Dashboard behavior. Phase 01.06 refined the Customer Analysis directory, period sales, profile contact editing, and separate account, category and product activity views. Phase 01.04 refined the four Sales Analysis tabs. Phase 01.05 refined Product Analysis across Overview, Product-wise Analysis, Category-wise Analysis, Purchase Activity, and Product Master. Product profiles cover Overview, Customer-wise Purchases, Monthly Performance, and Transaction History.
+Phase 01.08 finalized the three simulated Import Data workflows with validation previews, explicit mobile replacement review and persistent import history. Phase 01.07 finalized the Follow-up Management calling workflow and verified callback, history, filter and Dashboard behavior. Phase 01.06 refined the Customer Analysis directory, period sales, profile contact editing, and separate account, category and product activity views. Phase 01.04 refined the four Sales Analysis tabs. Phase 01.05 refined Product Analysis across Overview, Product-wise Analysis, Category-wise Analysis, Purchase Activity, and Product Master. Product profiles cover Overview, Customer-wise Purchases, Monthly Performance, and Transaction History.
 
 The financial rules are confirmed. The five customer display limit and coverage labels are prototype design choices. The demo uses fictional data and simulated imports.
 
@@ -42,7 +46,7 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
-The browser suite starts a separate demo-only Vite server on port 5174. To use installed Microsoft Edge in PowerShell, set `$env:PLAYWRIGHT_CHANNEL = 'msedge'` before `npm run test:e2e`. Run `npm run preview` to preview the production build.
+The browser suite starts a separate demo-only Vite server on port 5174. The Excel tests also start an isolated server on port 5175 with a temporary fictional workspace. To use installed Microsoft Edge in PowerShell, set `$env:PLAYWRIGHT_CHANNEL = 'msedge'` before `npm run test:e2e`. Run `npm run preview` to preview the production build.
 
 ## Project structure
 

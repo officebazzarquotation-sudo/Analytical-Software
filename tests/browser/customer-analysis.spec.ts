@@ -83,10 +83,13 @@ test("edits the shared mobile list while preserving follow-up history and the ac
   await expect(remarks).toBeVisible()
   await expect(page.locator(".customer-contact")).toContainText("DEMO-60-A")
   await page.getByRole("button", { name: "Update Follow-up" }).click()
+  await page.getByRole("button", { name: "Edit mobile numbers" }).click()
   await expect(page.getByRole("textbox", { name: "Mobile Number", exact: true })).toHaveValue("DEMO-60-A\nDEMO-60-B")
   await page.keyboard.press("Escape")
   await page.getByRole("link", { name: "View Follow-up" }).click()
-  await expect(page.getByRole("table", { name: "All follow-ups" })).toContainText("DEMO-60-B")
+  await expect(page.getByRole("table", { name: "All follow-ups" })).toContainText("DEMO-60-A")
+  await page.getByRole("table").getByRole("button", { name: "Update Follow-up" }).click()
+  await expect(page.getByRole("dialog")).toContainText("DEMO-60-B")
 })
 
 test("keeps the three activity levels independent and explains unconfirmed opportunities", async ({ page }) => {

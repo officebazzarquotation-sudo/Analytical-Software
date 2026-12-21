@@ -81,7 +81,7 @@ export function createLocalRepository(storage: Pick<Storage, "getItem" | "setIte
       if (expectedReasonIds && expectedReasonIds.slice().sort().join(",") !== followUp.allReasons.map(reason => reason.id).sort().join(",")) {
         throw new Error("This customer’s purchase recommendations changed. Close and reopen the follow-up to refresh it.")
       }
-      const taskId = followUp.currentInteraction?.taskId ?? followUp.attemptId ?? id
+      const taskId = followUp.tab === "completed" ? id : followUp.currentInteraction?.taskId ?? followUp.attemptId ?? id
       const followUps = [...state.followUps, {
         ...data, id, taskId, createdAt: new Date().toISOString(), customerId, purchaseDate: activity.last, reasonIds,
       }]

@@ -1,4 +1,4 @@
-import type { FollowUpInput } from "../types"
+import type { CommunicationMethod, FollowUpInput } from "../types"
 
 export const operationalTabs = [
   ["to-contact", "To Contact"], ["in-progress", "In Progress"], ["quotation-order", "Quotation & Order"],
@@ -8,18 +8,26 @@ export const operationalTabs = [
 export const followUpTabs = [...operationalTabs, ["all", "All"]] as const
 export type OperationalTab = typeof operationalTabs[number][0]
 export type CustomerResponse = FollowUpInput["response"]
+export type NextAction = "continue" | "schedule" | "close"
+export const actionOptions = { continue: "Continue follow-up", schedule: "Schedule callback", close: "Close current task" } as const
+export const responseGroups = [
+  ["Communication", ["No response", "Awaiting response", "Wrong number"]],
+  ["Customer requirement", ["Sufficient stock", "Requirement expected", "No requirement"]],
+  ["Quotation and order", ["Quotation required", "Quotation sent", "Order expected"]],
+  ["Other", ["Other"]],
+] as const satisfies ReadonlyArray<readonly [string, readonly CustomerResponse[]]>
 
 export const responseWorkflow = {
-  "No response": { status: "Contacted", action: "Retry call" },
-  "Awaiting response": { status: "Contacted", action: "Check for a reply" },
-  "Sufficient stock": { status: "Scheduled", action: "Contact later" },
-  "Requirement expected": { status: "Scheduled", action: "Confirm requirement later" },
+  "No response": { status: "Contacted", action: "Retry contact" },
+  "Awaiting response": { status: "Contacted", action: "Follow up for reply" },
+  "Sufficient stock": { status: "Scheduled", action: "Schedule a future callback" },
+  "Requirement expected": { status: "Scheduled", action: "Schedule a requirement check" },
   "Quotation required": { status: "Contacted", action: "Prepare quotation" },
   "Quotation sent": { status: "Contacted", action: "Follow up quotation" },
-  "Order expected": { status: "Contacted", action: "Confirm expected order" },
-  "No requirement": { status: "Completed", action: "Close current follow-up" },
-  "Wrong number": { status: "Contacted", action: "Find and update mobile number" },
-  "Other": { status: "Contacted", action: "Review remarks" },
+  "Order expected": { status: "Contacted", action: "Confirm order" },
+  "No requirement": { status: "Completed", action: "Close current task or schedule a callback" },
+  "Wrong number": { status: "Contacted", action: "Obtain correct mobile number" },
+  "Other": { status: "Contacted", action: "Continue follow-up" },
 } as const satisfies Record<CustomerResponse, { status: FollowUpInput["status"]; action: string }>
 
 export function isSalesResponse(response: CustomerResponse | null) {
@@ -35,4 +43,21 @@ export function operationalTab(attempt: Pick<FollowUpInput, "response" | "status
 
 export function tabLabel(tab: OperationalTab) {
   return operationalTabs.find(([key]) => key === tab)![1]
+}
+
+export function recommendedAction(response: CustomerResponse, method: CommunicationMethod | "") {
+  const action = responseWorkflow[response].action
+  if (!method || (response !== "No response" && response !== "Awaiting response")) return action
+  return action + (method === "Phone Call" ? " by phone" : method === "Email" ? " by email" : " on WhatsApp")
+}
+
+export function actionForResponse(response: CustomerResponse | ""): NextAction | "" {
+  if (!response || response === "No requirement") return ""
+  return responseWorkflow[response].status === "Scheduled" ? "schedule" : "continue"
+}
+
+export function actionOutcome(response: CustomerResponse, action: NextAction, callback: string, today: string) {
+  const status = { continue: "Contacted", schedule: "Scheduled", close: "Completed" }[action] as FollowUpInput["status"]
+  const nextDate = action === "schedule" ? callback : ""
+  return { status, nextDate, stage: operationalTab({ response, status }, action === "schedule" && (!callback || callback > today)) }
 }

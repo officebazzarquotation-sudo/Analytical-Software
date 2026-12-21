@@ -11,6 +11,7 @@ export function DataFreshness({ scope }: { scope?: TransactionReportType }) {
   const label = (type: TransactionReportType) => {
     const title = type === "invoice" ? "Invoice coverage" : "Item detail coverage"
     if (!coverage[type]) {
+      if (type === "items" && partialItems && partialItems.workbook) return "Verified item lines are available from workbook imports. Complete item coverage is unconfirmed"
       if (type === "items" && partialItems) return "Item data from " + date(partialItems.reportedFrom ?? null) + " to " + date(partialItems.reportedTo ?? null) + " was partially matched"
       return title + " unavailable"
     }

@@ -1,5 +1,5 @@
 import { Suspense, useEffect, useState } from "react"
-import { BarChart3, Bell, CalendarClock, ChartNoAxesColumnIncreasing, Check, ChevronRight, Database, FileSpreadsheet, LayoutDashboard, Menu, Package, PanelLeftClose, PanelLeftOpen, PhoneCall, Settings2, UploadCloud, UsersRound } from "lucide-react"
+import { BarChart3, Bell, CalendarClock, ChartNoAxesColumnIncreasing, Check, ChevronRight, Database, FileSpreadsheet, LayoutDashboard, LogOut, Menu, Package, PanelLeftClose, PanelLeftOpen, PhoneCall, Settings2, UploadCloud, UsersRound } from "lucide-react"
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom"
 import { messageOf, useDemo } from "@/app/demo-provider"
 import { notifications } from "@/services/selectors"
@@ -11,7 +11,7 @@ const modules = [
   { to: "/sales", name: "Sales Analysis", icon: ChartNoAxesColumnIncreasing },
   { to: "/products", name: "Product Analysis", icon: Package },
   { to: "/customers", name: "Customer Analysis", icon: UsersRound },
-  { to: "/follow-ups", name: "Follow-up Report", icon: PhoneCall },
+  { to: "/follow-ups", name: "Follow-up Management", icon: PhoneCall },
   { to: "/import", name: "Import Data", icon: UploadCloud },
   { to: "/settings", name: "Settings", icon: Settings2 },
 ]
@@ -64,8 +64,13 @@ export function Shell() {
   const [collapsed, setCollapsed] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
   const { pathname } = useLocation()
-  const { state } = useDemo()
+  const { state, authMode, authUser, signOut } = useDemo()
+  const isStaff = authUser?.role === "staff"
   const live = state.mode === "live"
+  const modeTitle = authMode === "neon" ? "Neon Cloud" : live ? "Local workspace" : "Demo Mode"
+  const modeSub = authMode === "neon" ? "PostgreSQL database" : live ? "Business data" : "Fictional data"
+  const workspaceLinks = isStaff ? modules.filter(m => m.to === "/follow-ups") : modules.slice(0, 5)
+  const manageLinks = isStaff ? [] : modules.slice(5)
   const section = "/" + (pathname.split("/")[1] ?? "")
   const current = modules.find(module => module.to === section)?.name ?? "Page not found"
   const company = state.settings.companyName
@@ -100,13 +105,13 @@ export function Shell() {
         <span className="brand-tooltip" aria-hidden="true">{company}</span>
       </div>
       <nav aria-label="Main navigation" className="side-navigation">
-        <div className="nav-group"><span className="nav-label">Workspace</span>{links(modules.slice(0, 5))}</div>
-        <div className="nav-group"><span className="nav-label">Manage</span>{links(modules.slice(5))}</div>
+        <div className="nav-group"><span className="nav-label">Workspace</span>{links(workspaceLinks)}</div>
+        {manageLinks.length > 0 && <div className="nav-group"><span className="nav-label">Manage</span>{links(manageLinks)}</div>}
       </nav>
       <div className="sidebar-bottom">
-        <div className="demo-marker" title={live ? "Local workspace" : "Demo Mode · Fictional data"}>
+        <div className="demo-marker" title={modeTitle + " · " + modeSub}>
           <span className="demo-icon"><Database size={16} /></span>
-          <span className="brand-text"><strong>{live ? "Local workspace" : "Demo Mode"}</strong><small>{live ? "Business data" : "Fictional data"}</small></span>
+          <span className="brand-text"><strong>{modeTitle}</strong><small>{modeSub}</small></span>
         </div>
       </div>
     </aside>
@@ -128,10 +133,13 @@ export function Shell() {
           </nav>
         </div>
         <div className="topbar-right">
-          <span className="topbar-demo">{live ? "Local workspace" : "Demo Mode"}</span>
+          <span className="topbar-demo">{modeTitle}{authUser ? " · " + (authUser.role === "owner" ? "Owner" : "Staff") : ""}</span>
           <NotificationPanel />
+          {authUser && <Button variant="ghost" size="icon" aria-label="Sign out" title={"Sign out (" + authUser.name + ")"} onClick={() => void signOut()}><LogOut size={17} /></Button>}
           <span className="topbar-divider profile-divider" />
-          <Link to="/settings" className="profile-avatar" title="Workspace settings" aria-label="Workspace settings">OB</Link>
+          {isStaff
+            ? <span className="profile-avatar" title={authUser?.name ?? "Staff"}>{authUser?.name.slice(0, 2).toUpperCase() || "ST"}</span>
+            : <Link to="/settings" className="profile-avatar" title="Workspace settings" aria-label="Workspace settings">{authUser ? authUser.name.slice(0, 2).toUpperCase() : "OB"}</Link>}
         </div>
       </header>
       <main id="main-content" className="page-content">

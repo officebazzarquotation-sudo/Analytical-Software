@@ -1,4 +1,5 @@
 import type { InvoiceItem, Product, ProductCategory, ReportType, TransactionReportType } from "./products/types"
+import type { WorkbookPreview } from "../services/workbook-types"
 
 export const GROUPS = ["A–D", "E–J", "K–R", "S–Z", "Other"] as const
 export type CustomerGroup = typeof GROUPS[number]
@@ -33,6 +34,7 @@ export interface InvoiceSource {
 export interface Invoice {
   customerId: string
   source: InvoiceSource
+  importBatch?: string
 }
 
 export const RESPONSES = [
@@ -92,6 +94,28 @@ export interface ImportRecord {
   reportedFrom?: string
   reportedTo?: string
   latestTransaction?: string
+  duplicateRefs?: string[]
+  workbook?: Pick<WorkbookPreview, "sheets" | "skipped" | "ranges" | "issues"> & {
+    ignored: number
+    status: "Completed" | "Partially accepted"
+  }
+}
+
+export interface ImportDeletion {
+  record: ImportRecord
+  deletedAt: string
+  removed: number
+  shared: number
+  dependent: number
+  backup: string
+}
+
+export interface ImportDeletionPreview {
+  revision: string
+  eligible: number
+  shared: number
+  dependent: number
+  blocked?: string
 }
 
 export interface DemoState {
@@ -102,6 +126,7 @@ export interface DemoState {
   invoices: Invoice[]
   followUps: FollowUpEvent[]
   imports: ImportRecord[]
+  deletedImports?: ImportDeletion[]
   readNotifications: string[]
   settings: Settings
   invoiceItems: InvoiceItem[]

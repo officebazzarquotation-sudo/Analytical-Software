@@ -1,20 +1,25 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import type { ReactNode } from "react"
 import { flexRender, getCoreRowModel, getPaginationRowModel, getSortedRowModel, useReactTable } from "@tanstack/react-table"
 import type { ColumnDef, SortingState } from "@tanstack/react-table"
 import { Empty, Pagination, SortIcon } from "@/components/common"
 
-export function DataTable<T>({ data, columns, caption, pageSize = 10, footer, emptyDetail, emptyContent, onRowClick, tableClassName }: {
+export function DataTable<T>({ data, columns, caption, pageSize = 10, footer, emptyDetail, emptyContent, onRowClick, tableClassName, preservePage = false }: {
   data: T[]; columns: ColumnDef<T>[]; caption: string; pageSize?: number; footer?: ReactNode;
-  emptyDetail?: string; emptyContent?: ReactNode; tableClassName?: string; onRowClick?: (value: T) => void;
+  emptyDetail?: string; emptyContent?: ReactNode; tableClassName?: string; onRowClick?: (value: T) => void; preservePage?: boolean;
 }) {
   const [sorting, setSorting] = useState<SortingState>([])
   const table = useReactTable({
     data, columns, state: { sorting }, onSortingChange: setSorting, enableSortingRemoval: true,
     getCoreRowModel: getCoreRowModel(), getSortedRowModel: getSortedRowModel(),
     getPaginationRowModel: getPaginationRowModel(), initialState: { pagination: { pageSize } },
-    autoResetPageIndex: true,
+    autoResetPageIndex: !preservePage,
   })
+  useEffect(() => {
+    if (!preservePage) return
+    const last = Math.max(0, Math.ceil(data.length / pageSize) - 1)
+    if (table.getState().pagination.pageIndex > last) table.setPageIndex(last)
+  }, [data.length, pageSize, preservePage, table])
 
   return <>
     <div className="table-scroll" tabIndex={0} role="region" aria-label={caption}>

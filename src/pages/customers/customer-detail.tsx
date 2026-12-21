@@ -7,14 +7,13 @@ import { Empty, Field, PageHeader, Panel, Select, Status } from "@/components/co
 import { ContributionChart } from "@/components/charts/sales-charts"
 import { PeriodFilter } from "@/components/filters/period-filter"
 import { Button } from "@/components/ui/button"
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { cycleLabel } from "@/domain/customer-activity/activity"
 import { kolkataDate } from "@/domain/dates"
 import { amountLabels, inr } from "@/domain/financial/invoices"
 import type { AmountType } from "@/domain/types"
 import type { CustomerOverview } from "@/services/selectors"
 import { FollowUpAction } from "@/pages/follow-ups/follow-up-action"
-import { FollowUpReasonDetails, useReasonPresentation } from "@/pages/follow-ups/follow-up-reasons"
+import { useReasonPresentation } from "@/pages/follow-ups/follow-up-reasons"
 import { DataFreshness } from "@/components/data-freshness"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { categorySummaries, productTotals } from "@/services/product-analytics"
@@ -178,14 +177,7 @@ function CustomerProfile({ row }: { row: CustomerOverview }) {
           <Panel title="Customer recovery opportunities" description="Purchase and sales signals for employee review.">
             {historicalReasons.length ? <ul className="customer-recovery-list">{historicalReasons.slice(0, 4).map(entry => <li key={entry.reason.id}>{entry.label}</li>)}</ul>
               : <p className="customer-panel-note">No recovery signal in the available history.</p>}
-            {followUp.allReasons.length > 0 && <div className="customer-panel-note"><Dialog>
-              <DialogTrigger asChild><Button variant="outline" size="sm">View follow-up reasons</Button></DialogTrigger>
-              <DialogContent className="detail-dialog">
-                <DialogHeader><DialogTitle>Follow-up details</DialogTitle><DialogDescription>{customer.name}</DialogDescription></DialogHeader>
-                <ContactAttribution interaction={followUp.currentInteraction} />
-                <FollowUpReasonDetails row={followUp} items={reasons} />
-              </DialogContent>
-            </Dialog></div>}
+            {followUp.allReasons.length > 0 && <div className="customer-panel-note"><FollowUpAction row={followUp} entry="reasons" /></div>}
           </Panel>
           <Panel title="Potential New Sales Opportunities" description="No recorded purchases in these categories. Confirm whether the customer has a requirement.">
             {item.missing.length > 0 && <p className="customer-panel-note">Some invoices lack verified item details, so purchase history may be incomplete.</p>}

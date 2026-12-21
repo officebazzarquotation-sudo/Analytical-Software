@@ -1,4 +1,5 @@
-import { addDays, daysBetween, formatDays } from "../dates"
+import { daysBetween, formatDays } from "../dates"
+import { evaluatePurchaseDue, PURCHASE_GRACE_PERIOD_DAYS } from "../products/activity"
 import { GROUPS } from "../types"
 import type { CustomerGroup, Invoice } from "../types"
 
@@ -17,10 +18,14 @@ export function calculateActivity(invoices: Invoice[], today: string, coverage =
     .sort()
   const last = dates.at(-1) ?? null
   const asOf = coverage < today ? coverage : today
-  const since = last ? Math.max(0, daysBetween(last, asOf)) : null
+  const since = last && coverage ? Math.max(0, daysBetween(last, asOf)) : null
 
-  if (dates.length < 3 || !last) {
-    return { last, since, cycle: null, expected: null, overdue: 0, approaching: false, status: "Insufficient data" as const }
+  if (!coverage || dates.length < 3 || !last) {
+    return {
+      last, since, cycle: null, expected: null, graceDays: PURCHASE_GRACE_PERIOD_DAYS,
+      graceEnd: null, overdue: 0, approaching: false, inGracePeriod: false,
+      status: "Insufficient data" as const,
+    }
   }
 
   const intervals = dates.slice(1).map((date, index) => daysBetween(dates[index], date)).sort((a, b) => a - b)
@@ -28,14 +33,15 @@ export function calculateActivity(invoices: Invoice[], today: string, coverage =
   const cycle = intervals.length % 2
     ? intervals[middle]
     : Math.round((intervals[middle - 1] + intervals[middle]) / 2)
-  const expected = addDays(last, cycle)
-  const overdue = Math.max(0, daysBetween(expected, asOf))
+  const due = evaluatePurchaseDue(last, cycle, asOf)
+  const overdue = due.overdueDays
   const approachingWindow = Math.min(7, Math.ceil(cycle / 4))
   const status = overdue > cycle ? "Lapsed" : overdue > 0 ? "Inactive" : "Active"
 
   return {
-    last, since, cycle, expected, overdue, status,
-    approaching: !overdue && daysBetween(asOf, expected) <= approachingWindow,
+    last, since, cycle, expected: due.expected, graceDays: due.graceDays, graceEnd: due.graceEnd,
+    overdue, inGracePeriod: due.inGracePeriod, status,
+    approaching: asOf <= due.expected && daysBetween(asOf, due.expected) <= approachingWindow,
   } as const
 }
 

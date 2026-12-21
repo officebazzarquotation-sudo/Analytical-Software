@@ -1,4 +1,4 @@
-import { recordContact } from "./record-contact"
+import { chooseAction, recordContact } from "./record-contact"
 import { expect, test } from "@playwright/test"
 import { readFile } from "node:fs/promises"
 
@@ -61,7 +61,7 @@ test("searches customers, saves a callback, retains history, and returns due cal
   await page.getByRole("button", { name: "Update Follow-up" }).click()
   await page.getByLabel("Customer Response").selectOption("Order expected")
   await page.getByLabel("Remarks").fill("Call after stock review.")
-  await page.getByRole("combobox", { name: "Status", exact: true }).selectOption("Scheduled")
+  await chooseAction(page.getByRole("dialog"), "schedule")
   await page.getByLabel("Next Follow-up Date").fill("2026-12-10")
   await recordContact(page.getByRole("dialog"))
   await page.getByRole("button", { name: "Save follow-up" }).click()
@@ -70,22 +70,22 @@ test("searches customers, saves a callback, retains history, and returns due cal
   await page.reload()
   await expect(page.getByText("Call after stock review.")).toBeVisible()
   await expect(page.getByText("Called the purchasing desk. Will try again.")).toBeVisible()
-  await page.getByRole("link", { name: "Follow-up Report", exact: true }).click()
+  await page.getByRole("link", { name: "Follow-up Management", exact: true }).click()
   await page.getByRole("searchbox").fill("Cedarvale")
   await expect(page.getByText("No results")).toBeVisible()
   await page.getByRole("tab", { name: /^Scheduled/ }).click()
-  await expect(page.getByRole("link", { name: "Cedarvale Components" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Cedarvale Components", exact: true })).toBeVisible()
   await page.clock.setFixedTime(new Date("2026-12-10T05:00:00Z"))
   await page.goto("/follow-ups?tab=quotation-order")
   await page.getByRole("searchbox").fill("Cedarvale")
-  await expect(page.getByRole("link", { name: "Cedarvale Components" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Cedarvale Components", exact: true })).toBeVisible()
   await page.getByRole("button", { name: "Update Follow-up" }).click()
-  await page.getByRole("combobox", { name: "Status", exact: true }).selectOption("Completed")
+  await chooseAction(page.getByRole("dialog"), "close")
   await recordContact(page.getByRole("dialog"))
   await page.getByRole("button", { name: "Save follow-up" }).click()
   await expect(page.getByText("No results")).toBeVisible()
   await page.getByRole("tab", { name: /^Completed/ }).click()
-  await expect(page.getByRole("link", { name: "Cedarvale Components" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "Cedarvale Components", exact: true })).toBeVisible()
 })
 
 test("simulates workbook import, updates the dashboard, reads notices, saves preferences, and resets", async ({ page }) => {

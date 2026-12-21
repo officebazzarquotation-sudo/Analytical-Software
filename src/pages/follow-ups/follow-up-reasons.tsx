@@ -1,10 +1,6 @@
-import { Link } from "react-router-dom"
-import { ContactAttribution } from "./contact-attribution"
-import { Status } from "@/components/common"
+import { memo } from "react"
 import { useDemo } from "@/app/demo-provider"
-import { Button } from "@/components/ui/button"
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
-import { daysBetween } from "@/domain/dates"
+import { daysBetween, formatDays } from "@/domain/dates"
 import { purchaseRules } from "@/domain/products/activity"
 import type { FollowUpRow } from "@/domain/follow-ups/follow-ups"
 import type { FollowUpReason } from "@/domain/products/types"
@@ -38,10 +34,14 @@ function describe(reason: FollowUpReason, purchase: ScopedActivity[]) {
 export function useReasonPresentation(row: FollowUpRow) {
   const { overview } = useDemo()
   const purchase = overview.find(entry => entry.customer.id === row.customer.id)?.purchase ?? []
+  return presentReasons(row, purchase)
+}
+
+export function presentReasons(row: FollowUpRow, purchase: ScopedActivity[]) {
   return row.allReasons.map(reason => describe(reason, purchase)).sort((a, b) => a.priority - b.priority)
 }
 
-export function FollowUpReasonDetails({ row, items }: { row: FollowUpRow; items: ReturnType<typeof useReasonPresentation> }) {
+export const FollowUpReasonDetails = memo(function FollowUpReasonDetails({ row, items }: { row: FollowUpRow; items: ReturnType<typeof useReasonPresentation> }) {
   const { date, state, today, overview } = useDemo()
   const account = overview.find(entry => entry.customer.id === row.customer.id)
   const matchedBills = new Set(account?.transactions.map(entry => entry.item.invoiceBillNo))
@@ -67,50 +67,30 @@ export function FollowUpReasonDetails({ row, items }: { row: FollowUpRow; items:
         {section === "Customer Activity" && <dl>
           <div><dt>Overall activity</dt><dd>{row.incompleteInvoiceHistory ? "Historical invoice coverage incomplete" : row.activity.status}</dd></div>
           {row.activity.last && <div><dt>Last purchase</dt><dd>{date(row.activity.last)}</dd></div>}
-          {row.activity.cycle != null && <div><dt>Purchase cycle</dt><dd>{row.activity.cycle} days</dd></div>}
-          {!row.incompleteInvoiceHistory && row.activity.expected && <div><dt>Expected purchase</dt><dd>{date(row.activity.expected)}</dd></div>}
-          {!row.incompleteInvoiceHistory && row.activity.overdue > 0 && <div><dt>Overdue</dt><dd>{row.activity.overdue} days</dd></div>}
+          {row.activity.cycle != null && <div><dt>Purchase cycle</dt><dd>{formatDays(row.activity.cycle)}</dd></div>}
+          {!row.incompleteInvoiceHistory && row.activity.expected && row.activity.graceEnd && <>
+            <div><dt>Expected purchase date</dt><dd>{date(row.activity.expected)}</dd></div>
+            <div><dt>Grace period</dt><dd>{formatDays(row.activity.graceDays)}</dd></div>
+            <div><dt>Grace period end date</dt><dd>{date(row.activity.graceEnd)}</dd></div>
+            <div><dt>Overdue days after grace period</dt><dd>{formatDays(row.activity.overdue)}</dd></div>
+          </>}
         </dl>}
         {entries.map(({ reason, label, activity }) => <div className="reason-entry" key={reason.id}>
           {row.incompleteInvoiceHistory && reason.id.startsWith("customer:") ? <p>Purchase timing needs more complete invoice history.</p> :
             <><strong>{label}</strong>{!open.has(reason.id) && <small> · Completed</small>}<p>{reason.detail}</p></>}
           {activity && <dl>
             {activity.last && <div><dt>Last purchase</dt><dd>{date(activity.last)}</dd></div>}
-            {!itemTimingLimited && activity.cycle != null && <div><dt>Purchase cycle</dt><dd>{activity.cycle} days</dd></div>}
-            {!itemTimingLimited && activity.last && activity.last <= itemCutoff && activity.start && activity.end && <div><dt>Expected window</dt><dd>{date(activity.start)} – {date(activity.end)}</dd></div>}
-            {!itemTimingLimited && activity.last && activity.last <= itemCutoff && activity.overdue && activity.end && <div><dt>Overdue</dt><dd>{daysBetween(activity.end, asOf)} days</dd></div>}
+            {!itemTimingLimited && activity.cycle != null && <div><dt>Purchase cycle</dt><dd>{formatDays(activity.cycle)}</dd></div>}
+            {!itemTimingLimited && activity.last && activity.last <= itemCutoff && activity.expected && activity.graceEnd && <>
+              <div><dt>Expected purchase date</dt><dd>{date(activity.expected)}</dd></div>
+              <div><dt>Grace period</dt><dd>{formatDays(activity.graceDays)}</dd></div>
+              <div><dt>Grace period end date</dt><dd>{date(activity.graceEnd)}</dd></div>
+              <div><dt>Overdue days after grace period</dt><dd>{formatDays(activity.overdueDays)}</dd></div>
+              {activity.start && activity.end && <div><dt>Expected window</dt><dd>{date(activity.start)} – {date(activity.end)}</dd></div>}
+            </>}
           </dl>}
         </div>)}
       </section>
     })}
   </div>
-}
-
-export function FollowUpReasonCell({ row }: { row: FollowUpRow }) {
-  const { date } = useDemo()
-  const items = useReasonPresentation(row)
-  const active = new Set(row.reasons.map(reason => reason.id))
-  const primary = items.find(item => active.has(item.reason.id))
-  const more = row.reasons.length - 1
-  return <div className="follow-up-reason">
-    <strong>{primary?.label ?? "No active reason"}</strong>
-    <Dialog>
-      <DialogTrigger asChild>
-        <Button variant="ghost" size="sm" className="reason-trigger"
-          aria-label={(more > 0 ? `+${more} more reasons` : "View details") + " for " + row.customer.name}>
-          {more > 0 ? `+${more} more reasons` : "View details"}
-        </Button>
-      </DialogTrigger>
-      <DialogContent className="detail-dialog">
-        <DialogHeader><DialogTitle>Follow-up details</DialogTitle><DialogDescription>{row.customer.name}</DialogDescription></DialogHeader>
-        <div className="follow-up-detail-summary">
-          <Status>{row.status}</Status>
-          {row.nextDate && <span>{row.callbackDue ? "Callback due" : row.tab === "completed" ? "Recorded callback" : "Next callback"} {date(row.nextDate)}</span>}
-          <Link className="text-link" to={"/customers/" + row.customer.id + "?tab=follow-ups"}>View conversation history</Link>
-        </div>
-        <ContactAttribution interaction={row.currentInteraction} />
-        <FollowUpReasonDetails row={row} items={items} />
-      </DialogContent>
-    </Dialog>
-  </div>
-}
+})

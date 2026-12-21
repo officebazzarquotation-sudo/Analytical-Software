@@ -1,0 +1,416 @@
+import { randomUUID } from "node:crypto"
+import { URL } from "node:url"
+import { gzipSync } from "node:zlib"
+import type { IncomingMessage, ServerResponse } from "node:http"
+import { neon } from "@neondatabase/serverless"
+import { z } from "zod"
+import { businessToday } from "../src/domain/dates"
+import { PURCHASING_NATURES } from "../src/domain/products/types"
+import type { FollowUpInput } from "../src/domain/types"
+import { planWorkbook } from "../src/services/workbook-import"
+import type { WorkbookSheet } from "../src/services/workbook-types"
+import {
+  clearSessionCookie, countUsers, createSession, deleteSession,
+  getSessionUser, hashPassword, setSessionCookie, verifyPassword,
+  type SessionUser, type UserRole,
+} from "./auth"
+import {
+  applyWorkbookToNeon, confirmImportDeletionDb, getSyncState,
+  loadWorkspaceState, markNotificationsReadDb, previewImportDeletionDb,
+  saveCustomerMobilesDb, saveFollowUpDb, saveProductDb, saveSettingsDb,
+} from "./neon-db"
+
+const textList = z.array(z.string())
+const mobileEdit = z.object({ before: textList, after: textList })
+const settingsSchema = z.object({
+  companyName: z.string().trim().min(1).max(60),
+  financialYear: z.number().int(),
+  amountType: z.enum(["gross", "gst", "net"]),
+  dateFormat: z.enum(["DD/MM/YYYY", "DD MMM YYYY", "YYYY-MM-DD"]),
+  theme: z.enum(["light", "dark"]),
+})
+const setupSchema = z.object({
+  name: z.string().trim().min(1, "Enter your name.").max(100),
+  email: z.string().trim().email("Enter a valid email address.").max(180).transform(v => v.toLowerCase()),
+  password: z.string().min(8, "Use at least 8 characters for the password.").max(200),
+})
+const loginSchema = z.object({
+  email: z.string().trim().email("Enter a valid email address.").transform(v => v.toLowerCase()),
+  password: z.string().min(1, "Enter your password.").max(200),
+})
+const createUserSchema = setupSchema.extend({
+  role: z.enum(["owner", "staff"]),
+})
+const updateUserSchema = z.object({
+  active: z.boolean().optional(),
+  role: z.enum(["owner", "staff"]).optional(),
+  password: z.string().min(8, "Use at least 8 characters for the password.").max(200).optional(),
+})
+
+type OpenWorkbook = {
+  userId: string
+  expires: number
+  sheets: WorkbookSheet[]
+  plan?: ReturnType<typeof planWorkbook>
+  syncRevision?: string
+}
+
+const openWorkbooks = new Map<string, OpenWorkbook>()
+
+export interface NeonApiOptions {
+  databaseUrl: string
+  readWorkbook?: (base64: string) => Promise<WorkbookSheet[]>
+}
+
+function sendJson(request: IncomingMessage, response: ServerResponse, status: number, body: unknown) {
+  const raw = Buffer.from(JSON.stringify(body), "utf8")
+  response.statusCode = status
+  response.setHeader("Content-Type", "application/json; charset=utf-8")
+  response.setHeader("Cache-Control", "no-store")
+  const accept = String(request.headers["accept-encoding"] ?? "")
+  if (raw.length > 2048 && accept.includes("gzip")) {
+    const zipped = gzipSync(raw)
+    response.setHeader("Content-Encoding", "gzip")
+    response.setHeader("Vary", "Accept-Encoding")
+    response.end(zipped)
+    return
+  }
+  response.end(raw)
+}
+
+async function readBody(request: IncomingMessage, limit = 64 * 1024): Promise<unknown> {
+  if ("body" in request && (request as { body?: unknown }).body !== undefined) {
+    const parsed = (request as { body?: unknown }).body
+    return typeof parsed === "string" ? JSON.parse(parsed) : parsed
+  }
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of request) {
+    size += chunk.length
+    if (size > limit) throw new Error("The request payload is too large.")
+    chunks.push(chunk)
+  }
+  if (!chunks.length) return {}
+  return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown
+}
+
+function requireOwner(user: SessionUser, response: ServerResponse, request: IncomingMessage): boolean {
+  if (user.role !== "owner") {
+    sendJson(request, response, 403, { error: "Owner access is required for this action." })
+    return false
+  }
+  return true
+}
+
+export async function handleNeonApi(
+  request: IncomingMessage,
+  response: ServerResponse,
+  rawPath: string,
+  options: NeonApiOptions,
+) {
+  if (!options.databaseUrl) {
+    sendJson(request, response, 200, { mode: "demo" })
+    return
+  }
+  const sql = neon(options.databaseUrl)
+  const path = new URL(rawPath || "/", "http://127.0.0.1").pathname.replace(/\/+$/, "") || "/"
+  const method = (request.method ?? "GET").toUpperCase()
+
+  try {
+    // Public auth state check
+    if (method === "GET" && path === "/auth/me") {
+      const [userCount, user, sync] = await Promise.all([
+        countUsers(sql),
+        getSessionUser(sql, request),
+        getSyncState(sql),
+      ])
+      sendJson(request, response, 200, {
+        mode: "neon",
+        needsSetup: userCount === 0,
+        user,
+        syncRevision: sync.revision,
+      })
+      return
+    }
+
+    // First-run Owner bootstrap (strictly disabled once any account exists)
+    if (method === "POST" && path === "/auth/setup") {
+      const parsed = setupSchema.safeParse(await readBody(request))
+      if (!parsed.success) {
+        sendJson(request, response, 400, { error: parsed.error.issues[0].message })
+        return
+      }
+      if ((await countUsers(sql)) > 0) {
+        sendJson(request, response, 403, { error: "An account already exists. Please sign in." })
+        return
+      }
+      const id = "user-" + randomUUID()
+      const passwordHash = hashPassword(parsed.data.password)
+      const inserted = await sql.query(
+        `INSERT INTO app_users (id, name, email, role, password_hash, active)
+         SELECT $1, $2, $3, 'owner', $4, true
+          WHERE NOT EXISTS (SELECT 1 FROM app_users)
+         RETURNING id, name, email, role, active`,
+        [id, parsed.data.name, parsed.data.email, passwordHash],
+      )
+      const created = inserted[0] as SessionUser | undefined
+      if (!created) {
+        sendJson(request, response, 403, { error: "An account already exists. Please sign in." })
+        return
+      }
+      const token = await createSession(sql, created.id, String(request.headers["user-agent"] ?? ""))
+      setSessionCookie(response, request, token)
+      sendJson(request, response, 201, { user: created })
+      return
+    }
+
+    if (method === "POST" && path === "/auth/login") {
+      const parsed = loginSchema.safeParse(await readBody(request))
+      if (!parsed.success) {
+        sendJson(request, response, 400, { error: parsed.error.issues[0].message })
+        return
+      }
+      const rows = await sql.query(
+        `SELECT id, name, email, role, active, password_hash FROM app_users WHERE lower(email) = $1 LIMIT 1`,
+        [parsed.data.email],
+      )
+      const user = rows[0] as (SessionUser & { password_hash: string | null }) | undefined
+      if (!user || !user.active || !verifyPassword(parsed.data.password, user.password_hash)) {
+        sendJson(request, response, 401, { error: "Invalid email or password." })
+        return
+      }
+      const token = await createSession(sql, user.id, String(request.headers["user-agent"] ?? ""))
+      setSessionCookie(response, request, token)
+      sendJson(request, response, 200, {
+        user: { id: user.id, name: user.name, email: user.email, role: user.role, active: user.active },
+      })
+      return
+    }
+
+    if (method === "POST" && path === "/auth/logout") {
+      await deleteSession(sql, request)
+      clearSessionCookie(response, request)
+      sendJson(request, response, 200, { ok: true })
+      return
+    }
+
+    // All remaining routes require an authenticated session.
+    const user = await getSessionUser(sql, request)
+    if (!user) {
+      sendJson(request, response, 401, { error: "Please sign in to access the workspace." })
+      return
+    }
+
+    if (method === "GET" && path === "/sync") {
+      sendJson(request, response, 200, await getSyncState(sql))
+      return
+    }
+
+    // Owner-only user management
+    if (path === "/users" && method === "GET") {
+      if (!requireOwner(user, response, request)) return
+      const rows = await sql.query(
+        `SELECT id, name, email, role, active, created_at::text AS created_at FROM app_users ORDER BY created_at ASC`,
+      )
+      sendJson(request, response, 200, { users: rows })
+      return
+    }
+
+    if (path === "/users" && method === "POST") {
+      if (!requireOwner(user, response, request)) return
+      const parsed = createUserSchema.safeParse(await readBody(request))
+      if (!parsed.success) {
+        sendJson(request, response, 400, { error: parsed.error.issues[0].message })
+        return
+      }
+      const id = "user-" + randomUUID()
+      const rows = await sql.query(
+        `INSERT INTO app_users (id, name, email, role, password_hash, active)
+         VALUES ($1, $2, $3, $4, $5, true)
+         RETURNING id, name, email, role, active, created_at::text AS created_at`,
+        [id, parsed.data.name, parsed.data.email, parsed.data.role, hashPassword(parsed.data.password)],
+      )
+      sendJson(request, response, 201, { user: rows[0] })
+      return
+    }
+
+    if (path.startsWith("/users/") && method === "PATCH") {
+      if (!requireOwner(user, response, request)) return
+      const targetId = decodeURIComponent(path.slice("/users/".length))
+      const parsed = updateUserSchema.safeParse(await readBody(request))
+      if (!parsed.success) {
+        sendJson(request, response, 400, { error: parsed.error.issues[0].message })
+        return
+      }
+      const targetRows = await sql.query(`SELECT id, role, active FROM app_users WHERE id = $1`, [targetId])
+      const target = targetRows[0] as { id: string; role: UserRole; active: boolean } | undefined
+      if (!target) {
+        sendJson(request, response, 404, { error: "User not found." })
+        return
+      }
+      const nextRole = parsed.data.role ?? target.role
+      const nextActive = parsed.data.active ?? target.active
+      if (target.role === "owner" && (nextRole !== "owner" || !nextActive)) {
+        const owners = await sql.query(`SELECT count(*)::int AS c FROM app_users WHERE role = 'owner' AND active = true`)
+        if (Number((owners[0] as { c: number }).c) <= 1) {
+          sendJson(request, response, 400, { error: "At least one active Owner account is required." })
+          return
+        }
+      }
+      if (parsed.data.password) {
+        await sql.query(
+          `UPDATE app_users SET role = $2, active = $3, password_hash = $4 WHERE id = $1`,
+          [targetId, nextRole, nextActive, hashPassword(parsed.data.password)],
+        )
+      } else {
+        await sql.query(
+          `UPDATE app_users SET role = $2, active = $3 WHERE id = $1`,
+          [targetId, nextRole, nextActive],
+        )
+      }
+      if (!nextActive) {
+        await sql.query(`DELETE FROM user_sessions WHERE user_id = $1`, [targetId])
+      }
+      const updated = await sql.query(
+        `SELECT id, name, email, role, active, created_at::text AS created_at FROM app_users WHERE id = $1`,
+        [targetId],
+      )
+      sendJson(request, response, 200, { user: updated[0] })
+      return
+    }
+
+    // Excel workbook import routes (Owner only)
+    if (method === "POST" && path === "/workspace/workbook") {
+      if (!requireOwner(user, response, request)) return
+      if (!options.readWorkbook) {
+        sendJson(request, response, 501, { error: "Excel workbook parsing is available on the Node/local server runtime." })
+        return
+      }
+      const { action, args } = z.object({ action: z.string(), args: z.array(z.unknown()) }).parse(
+        await readBody(request, 32 * 1024 * 1024 + 1024),
+      )
+      for (const [token, entry] of openWorkbooks) {
+        if (entry.expires < Date.now()) openWorkbooks.delete(token)
+      }
+      const identifier = z.string().min(1)
+      if (action === "openWorkbook") {
+        const base64 = z.string().min(8).max(32 * 1024 * 1024).parse(args[0])
+        const sheets = await options.readWorkbook(base64)
+        const token = randomUUID()
+        openWorkbooks.set(token, { userId: user.id, sheets, expires: Date.now() + 15 * 60_000 })
+        sendJson(request, response, 200, { token, sheets: sheets.map(sheet => sheet.name) })
+        return
+      }
+      const token = z.uuid().parse(args[0])
+      const opened = openWorkbooks.get(token)
+      if (!opened || opened.userId !== user.id) {
+        if (action === "closeWorkbook") { sendJson(request, response, 200, null); return }
+        sendJson(request, response, 400, { error: "The workbook session expired. Browse for the file again." })
+        return
+      }
+      if (action === "closeWorkbook") {
+        openWorkbooks.delete(token)
+        sendJson(request, response, 200, null)
+        return
+      }
+      if (action === "previewWorkbook") {
+        opened.plan = undefined
+        const type = z.enum(["invoice", "items"]).parse(args[1])
+        const selected = new Set(z.array(identifier).min(1).max(100).parse(args[2]))
+        const sheets = opened.sheets.filter(sheet => selected.has(sheet.name))
+        if (sheets.length !== selected.size) throw new Error("Select worksheets from the opened workbook.")
+        const current = await loadWorkspaceState(sql, "owner")
+        const plan = planWorkbook(current, sheets, type, businessToday())
+        opened.plan = plan
+        opened.syncRevision = current.syncRevision
+        opened.expires = Date.now() + 15 * 60_000
+        sendJson(request, response, 200, plan.preview)
+        return
+      }
+      if (action === "confirmWorkbook") {
+        const previewId = z.string().parse(args[1])
+        if (!opened.plan || opened.plan.preview.token !== previewId) {
+          throw new Error("Validate and preview this workbook again before saving.")
+        }
+        const current = await loadWorkspaceState(sql, "owner")
+        if (opened.syncRevision !== current.syncRevision) {
+          throw new Error("The database changed. Validate again before confirming.")
+        }
+        await applyWorkbookToNeon(sql, user.id, current, opened.plan, new Date().toISOString())
+        openWorkbooks.delete(token)
+        sendJson(request, response, 200, await loadWorkspaceState(sql, "owner"))
+        return
+      }
+      sendJson(request, response, 400, { error: "This workbook action is unavailable." })
+      return
+    }
+
+    // Core repository actions
+    if (method === "POST" && path === "/workspace") {
+      const { action, args } = z.object({ action: z.string(), args: z.array(z.unknown()) }).parse(await readBody(request))
+      const identifier = z.string().min(1)
+
+      switch (action) {
+        case "load":
+          sendJson(request, response, 200, await loadWorkspaceState(sql, user.role))
+          return
+        case "saveFollowUp": {
+          const [customerId, purchaseDate, form, reasons, mobiles, submission] = args
+          await saveFollowUpDb(
+            sql, user.role, user.id,
+            identifier.parse(customerId),
+            z.string().nullable().parse(purchaseDate),
+            form as FollowUpInput,
+            textList.nullish().parse(reasons) ?? undefined,
+            mobileEdit.nullish().parse(mobiles) ?? undefined,
+            identifier.nullish().parse(submission) ?? undefined,
+          )
+          sendJson(request, response, 200, await loadWorkspaceState(sql, user.role))
+          return
+        }
+        case "saveCustomerMobiles":
+          await saveCustomerMobilesDb(sql, identifier.parse(args[0]), mobileEdit.parse(args[1]))
+          sendJson(request, response, 200, await loadWorkspaceState(sql, user.role))
+          return
+        case "markNotificationsRead":
+          await markNotificationsReadDb(sql, textList.parse(args[0]))
+          sendJson(request, response, 200, await loadWorkspaceState(sql, user.role))
+          return
+        case "saveProduct":
+          if (!requireOwner(user, response, request)) return
+          await saveProductDb(sql, identifier.parse(args[0]), identifier.parse(args[1]), z.enum(PURCHASING_NATURES).parse(args[2]))
+          sendJson(request, response, 200, await loadWorkspaceState(sql, "owner"))
+          return
+        case "saveSettings":
+          if (!requireOwner(user, response, request)) return
+          await saveSettingsDb(sql, settingsSchema.parse(args[0]))
+          sendJson(request, response, 200, await loadWorkspaceState(sql, "owner"))
+          return
+        case "previewImportDeletion":
+          if (!requireOwner(user, response, request)) return
+          sendJson(request, response, 200, await previewImportDeletionDb(sql, identifier.parse(args[0])))
+          return
+        case "confirmImportDeletion":
+          if (!requireOwner(user, response, request)) return
+          await confirmImportDeletionDb(sql, user.id, identifier.parse(args[0]), identifier.parse(args[1]))
+          sendJson(request, response, 200, await loadWorkspaceState(sql, "owner"))
+          return
+        default:
+          sendJson(request, response, 400, { error: "This action is unavailable." })
+          return
+      }
+    }
+
+    sendJson(request, response, 404, { error: "Unknown API endpoint." })
+  } catch (error) {
+    const code = (error as { code?: string })?.code
+    const message = error instanceof z.ZodError
+      ? error.issues[0]?.message ?? "The request contains invalid fields."
+      : code === "23505"
+        ? "An account or record with that unique value already exists."
+        : error instanceof Error && !code
+          ? error.message
+          : "Database operation failed."
+    sendJson(request, response, 400, { error: message })
+  }
+}

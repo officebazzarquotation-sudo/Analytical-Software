@@ -5,7 +5,6 @@ import { Button } from "@/components/ui/button"
 import { DataTable } from "@/components/tables/data-table"
 import { daysBetween, formatDays } from "@/domain/dates"
 import { cycleLabel } from "@/domain/customer-activity/activity"
-import { purchaseActivity } from "@/domain/products/activity"
 import type { CustomerOverview } from "@/services/selectors"
 import { customerActivityExplanation, customerActivityLabel } from "@/services/customer-report"
 import { ProductActivityTable, timingAvailable, type ProductActivityRow } from "@/pages/products/product-activity"
@@ -20,9 +19,8 @@ export function CustomerPurchaseActivity({ row, level, setLevel, missingItems }:
   const { activity, customer, purchase, invoices } = row
   const days = [...new Set(invoices.map(invoice => invoice.source.billDate).filter(day => day <= today))].sort()
   const recent = days.slice(-9)
-  const timing = purchaseActivity(days, state.coverage.invoice, today, "Recurring Consumable")
-  const window = timingAvailable(timing.last, state.coverage.invoice, today) && timing.start && timing.end
-    ? date(timing.start) + " – " + date(timing.end) : "—"
+  const window = timingAvailable(activity.last, state.coverage.invoice, today) && activity.expected && activity.graceEnd
+    ? date(activity.expected) + " – " + date(activity.graceEnd) : "—"
   const scope = level === "category" ? "Category" : "Product"
   const itemCutoff = state.coverage.items < state.coverage.invoice ? state.coverage.items : state.coverage.invoice
   const rows: ProductActivityRow[] = purchase.filter(item => item.scope === scope).map(item => ({
@@ -47,6 +45,14 @@ export function CustomerPurchaseActivity({ row, level, setLevel, missingItems }:
         { header: "Expected Window", cell: () => window },
         { header: "Activity Status", cell: () => <Status>{customerActivityLabel(activity)}</Status> },
       ]} />
+      {timingAvailable(activity.last, state.coverage.invoice, today) && activity.expected && activity.graceEnd && <dl className="invoice-fields customer-panel-note">
+        <div><dt>Last Purchase Date</dt><dd>{date(activity.last)}</dd></div>
+        <div><dt>Purchase Cycle</dt><dd>{cycleLabel(activity.cycle)}</dd></div>
+        <div><dt>Expected Purchase Date</dt><dd>{date(activity.expected)}</dd></div>
+        <div><dt>Grace Period</dt><dd>{formatDays(activity.graceDays)}</dd></div>
+        <div><dt>Grace Period End Date</dt><dd>{date(activity.graceEnd)}</dd></div>
+        <div><dt>Overdue Days after Grace Period</dt><dd>{formatDays(activity.overdue)}</dd></div>
+      </dl>}
       <div className="customer-panel-note">
         <p>{customerActivityExplanation(activity)} Assessment through {date(state.coverage.invoice < today ? state.coverage.invoice : today)}.</p>
         {recent.length > 1 && <details className="editor-reasons"><summary>Recent purchase intervals</summary>

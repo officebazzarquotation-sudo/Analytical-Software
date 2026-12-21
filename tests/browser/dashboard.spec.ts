@@ -1,4 +1,4 @@
-import { recordContact } from "./record-contact"
+import { chooseAction, recordContact } from "./record-contact"
 import { expect, test } from "@playwright/test"
 
 test.beforeEach(async ({ page }) => {
@@ -35,14 +35,14 @@ test("updates the live queue and scheduled count from the Dashboard", async ({ p
   const name = await first.getByRole("link").innerText()
   await first.getByRole("button", { name: "Update Follow-up" }).click()
   const dialog = page.getByRole("dialog")
-  await dialog.getByRole("combobox", { name: "Status", exact: true }).selectOption("Scheduled")
+  await chooseAction(dialog, "schedule")
   await dialog.getByLabel("Next Follow-up Date").fill("2026-12-10")
   await recordContact(dialog)
   await dialog.getByRole("button", { name: "Save follow-up" }).click()
   await expect.poll(immediateCount).toBe(pendingBefore - 1)
   await expect(scheduled).toHaveText(String(scheduledBefore + 1))
   await expect(table.getByRole("link", { name, exact: true })).toHaveCount(0)
-  await page.getByRole("link", { name: "View Follow-up Report" }).click()
+  await page.getByRole("link", { name: "View Follow-up Management" }).click()
   await expect(page.getByRole("tab", { name: /^To Contact/ })).toHaveAttribute("aria-selected", "true")
 })
 

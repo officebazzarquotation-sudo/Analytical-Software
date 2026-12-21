@@ -8,13 +8,13 @@ test("validates and retains each interaction's person and method", async ({ page
   await page.clock.setFixedTime(new Date("2026-12-07T06:00:00Z"))
   await page.goto("/follow-ups?customer=ob-4")
   const table = page.getByRole("table")
-  const editor = page.getByRole("dialog", { name: "Update follow-up" })
+  const editor = page.getByRole("dialog")
   const person = editor.getByRole("combobox", { name: "Follow-up By" })
   const open = () => table.getByRole("button", { name: "Update Follow-up" }).click()
   const save = () => editor.getByRole("button", { name: "Save follow-up" }).click()
   const screens = process.env.OB_ATTRIBUTION_SCREENSHOTS
 
-  await expect(table.getByRole("cell", { name: "Not recorded Not recorded", exact: true })).toBeVisible()
+  await expect(table.getByRole("cell", { name: /Not recorded/ })).toBeVisible()
   await open()
   await expect(person).toHaveValue("")
   await expect(editor.getByRole("radio", { checked: true })).toHaveCount(0)
@@ -52,6 +52,7 @@ test("validates and retains each interaction's person and method", async ({ page
   await save()
   await expect(table).toContainText("Demo Colleague")
   await page.reload()
+  await page.getByRole("button", { name: "More Filters" }).click()
   await page.getByRole("tab", { name: /^In Progress/ }).click()
   await page.getByRole("combobox", { name: "Follow-up By" }).selectOption({ label: "Demo Colleague" })
   await page.getByRole("combobox", { name: "Communication Method" }).selectOption("WhatsApp")
@@ -64,10 +65,10 @@ test("validates and retains each interaction's person and method", async ({ page
   await expect(page.getByText("0 matching customers", { exact: true })).toBeVisible()
   await page.getByRole("combobox", { name: "Follow-up By" }).selectOption({ label: "Demo Colleague" })
   await table.getByRole("button", { name: /reasons for Cedarvale|View details for Cedarvale/ }).click()
-  const details = page.getByRole("dialog", { name: "Follow-up details" })
-  await expect(details).toContainText("Follow-up By: Demo Colleague")
-  await details.getByRole("link", { name: "View conversation history" }).click()
-  const history = page.locator(".customer-history")
+  const details = page.getByRole("dialog")
+  await expect(details).toContainText("Demo Colleague")
+  await details.getByRole("tab", { name: "Conversation History" }).click()
+  const history = page.getByRole("list", { name: "Conversation timeline" })
   for (const [response, name, method] of [
     ["Quotation required", "Sowmiya", "Phone Call"],
     ["Quotation sent", "Divya", "Email"],

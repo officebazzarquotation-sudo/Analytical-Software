@@ -55,6 +55,7 @@ test("fills mobile gaps and explicitly replaces a reviewed list without changing
   await page.goto("/follow-ups?customer=ob-10")
   await expect(page.getByRole("table")).toContainText("DEMO-10-X")
   await page.getByRole("button", { name: "Update Follow-up" }).click()
+  await page.getByRole("button", { name: "Edit mobile numbers" }).click()
   await expect(page.getByRole("textbox", { name: "Mobile Number", exact: true })).toHaveValue("DEMO-10-X")
   await page.goto("/import?report=mobiles")
   await expect(page.getByText(/Initial mobile number setup completed/)).toBeVisible()

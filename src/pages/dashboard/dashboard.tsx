@@ -12,9 +12,9 @@ import type { AmountType } from "@/domain/types"
 import { REPORT_TYPES } from "@/domain/products/types"
 import { dashboardSummary } from "@/services/dashboard"
 import { categoryUrl, productUrl, RankedList } from "@/pages/products/product-links"
-import { FollowUpAction } from "@/pages/follow-ups/follow-up-action"
+import { FollowUpAction, FollowUpReasonCell } from "@/pages/follow-ups/follow-up-action"
 import { operationalTabs } from "@/domain/follow-ups/workflow"
-import { FollowUpReasonCell, useReasonPresentation } from "@/pages/follow-ups/follow-up-reasons"
+import { useReasonPresentation } from "@/pages/follow-ups/follow-up-reasons"
 
 function ViewReport({ to, children }: { to: string; children: string }) {
   return <Link className="text-link panel-link" to={to}>{children} <ArrowRight size={15} /></Link>
@@ -85,7 +85,7 @@ export function Dashboard() {
       </Panel>
 
       <Panel title="Follow-up Overview" description={"Callback queue for " + date(today)}
-        action={<ViewReport to="/follow-ups">View Follow-up Report</ViewReport>}>
+        action={<ViewReport to="/follow-ups">View Follow-up Management</ViewReport>}>
         <dl className="dashboard-queue" aria-label="Follow-up counts">
           {operationalTabs.map(([key, label]) => <div key={key}>
             <dt><Link className="text-link" to={"/follow-ups?tab=" + key}>{label}</Link></dt>

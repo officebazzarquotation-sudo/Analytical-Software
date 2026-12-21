@@ -14,6 +14,7 @@ import { previewItemImport, sampleFiles, type ImportPreview } from "@/services/i
 import { downloadCsv } from "@/utils/csv"
 import { ImportPreviewPanel } from "./import-preview"
 import { ImportHistory } from "./import-history"
+import { WorkbookUpload } from "./workbook-upload"
 
 const reportOptions = Object.keys(REPORT_TYPES) as ReportType[]
 
@@ -29,7 +30,7 @@ const reports = {
 export function ImportData() {
   const [params, setParams] = useSearchParams()
   const report = reportOptions.find(type => type === params.get("report")) ?? "invoice"
-  const { state, today, date } = useDemo()
+  const { state, today, date, repository } = useDemo()
   const contactRun = state.imports.find(run => run.reportType === "mobiles")
 
   function downloadTemplate() {
@@ -50,8 +51,9 @@ export function ImportData() {
   }
 
   if (state.mode === "live") return <div className="import-page">
-    <PageHeader title="Import Data" description="Review the reports loaded into this local workspace." />
+    <PageHeader title="Import Data" description="Import Excel reports and review workspace coverage and history." />
     <DataFreshness />
+    {repository.workbook && <WorkbookUpload api={repository.workbook} />}
     <ImportHistory />
   </div>
 

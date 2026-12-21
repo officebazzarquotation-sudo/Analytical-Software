@@ -1,4 +1,4 @@
-import { recordContact } from "./record-contact"
+import { chooseAction, recordContact } from "./record-contact"
 import { expect, test } from "@playwright/test"
 
 test.beforeEach(async ({ page }) => {
@@ -11,8 +11,7 @@ test("omits the callback date column and its sort control from every tab", async
     await page.getByRole("tab", { name: new RegExp("^" + tab) }).click()
     const table = page.getByRole("table")
     await expect(table.getByRole("columnheader")).toHaveText([
-      "Customer Name", "Mobile Number", "Follow-up Reason", "Last Purchase Date", "Last Follow-up Date", "Last Contact",
-      "Customer Response", "Follow-up Status", "Action",
+      "Customer", "Follow-up Reason", "Last Contact", "Next Action", "Action",
     ])
     await expect(table.getByRole("columnheader", { name: "Next Follow-up Date" })).toHaveCount(0)
     await expect(table.getByRole("button", { name: "Next Follow-up Date" })).toHaveCount(0)
@@ -20,6 +19,7 @@ test("omits the callback date column and its sort control from every tab", async
 })
 
 test("combines filters, keeps the tab on clear, and reapplies filters after a follow-up is saved", async ({ page }) => {
+  await page.getByRole("button", { name: "More Filters" }).click()
   const search = page.getByRole("searchbox")
   const response = page.getByRole("combobox", { name: "Customer Response", exact: true })
   const status = page.getByRole("combobox", { name: "Follow-up Status", exact: true })
@@ -28,7 +28,7 @@ test("combines filters, keeps the tab on clear, and reapplies filters after a fo
   await search.fill("Asterfen")
   await table.getByRole("button", { name: "Update Follow-up" }).click()
   await dialog.getByLabel("Customer Response").selectOption("Quotation required")
-  await dialog.getByRole("combobox", { name: "Status", exact: true }).selectOption("Scheduled")
+  await chooseAction(dialog, "schedule")
   await dialog.getByLabel("Next Follow-up Date").fill("2026-12-10")
   await recordContact(dialog)
   await dialog.getByRole("button", { name: "Save follow-up" }).click()
@@ -42,7 +42,7 @@ test("combines filters, keeps the tab on clear, and reapplies filters after a fo
   await search.fill("Asterfen")
   await page.getByRole("tab", { name: /^Completed/ }).click()
   await expect(page.getByText("Completed cannot include follow-ups with status Scheduled.", { exact: false })).toBeVisible()
-  await page.locator(".empty").getByRole("button", { name: "Clear Filters" }).click()
+  await page.getByRole("button", { name: "Clear Filters" }).click()
   await expect(page.getByRole("tab", { name: /^Completed/ })).toHaveAttribute("aria-selected", "true")
   await expect(search).toHaveValue("")
   await expect(response).toHaveValue("")
@@ -59,15 +59,16 @@ test("combines filters, keeps the tab on clear, and reapplies filters after a fo
   await table.getByRole("button", { name: "Update Follow-up" }).click()
   await dialog.getByLabel("Contact Date").fill("2026-12-06")
   await dialog.getByLabel("Customer Response").selectOption("Sufficient stock")
-  await dialog.getByRole("combobox", { name: "Status", exact: true }).selectOption("Completed")
+  await chooseAction(dialog, "close")
   await recordContact(dialog)
   await dialog.getByRole("button", { name: "Save follow-up" }).click()
   await expect(page.getByText("0 matching customers", { exact: true })).toBeVisible()
-  await expect(table.getByRole("link", { name: "Asterfen Trading" })).toHaveCount(0)
+  await expect(table.getByRole("button", { name: "Asterfen Trading", exact: true })).toHaveCount(0)
   await expect(scheduledCount).toHaveText(String(scheduledBefore - 1))
   await expect(completedCount).toHaveText(String(completedBefore + 1))
 
   await page.reload()
+  await page.getByRole("button", { name: "More Filters" }).click()
   await page.getByRole("tab", { name: /^Completed/ }).click()
   await search.fill("Asterfen")
   await status.selectOption("Completed")
@@ -75,23 +76,24 @@ test("combines filters, keeps the tab on clear, and reapplies filters after a fo
   await expect(page.getByText("0 matching customers", { exact: true })).toBeVisible()
   await response.selectOption("Sufficient stock")
   await expect(table).toContainText("Sufficient stock")
-  await table.getByRole("link", { name: "Asterfen Trading" }).click()
-  await page.getByRole("tab", { name: "Follow-up History" }).click()
-  await expect(page.getByText("Quotation required", { exact: true })).toBeVisible()
-  await expect(page.getByRole("list").filter({ hasText: "Quotation required" }).getByText("Sufficient stock", { exact: true })).toBeVisible()
+  await table.getByRole("button", { name: "Asterfen Trading", exact: true }).click()
+  await dialog.getByRole("tab", { name: "Conversation History" }).click()
+  await expect(dialog.getByRole("list", { name: "Conversation timeline" })).toContainText("Quotation required")
+  await expect(dialog.getByRole("list", { name: "Conversation timeline" })).toContainText("Sufficient stock")
 })
 
 test("finds customers beyond the first page and supports customers without a conversation", async ({ page }) => {
   const table = page.getByRole("table", { name: "All follow-ups" })
   await page.getByRole("button", { name: "Next page" }).click()
-  const customer = await table.getByRole("link").first().innerText()
+  const customer = await table.locator(".follow-up-customer .table-link").first().innerText()
   await page.getByRole("button", { name: "Previous page" }).click()
-  await expect(table.getByRole("link", { name: customer, exact: true })).toHaveCount(0)
+  await expect(table.getByRole("button", { name: customer, exact: true })).toHaveCount(0)
   await page.getByRole("searchbox").fill(customer)
-  await expect(table.getByRole("link", { name: customer, exact: true })).toBeVisible()
+  await expect(table.getByRole("button", { name: customer, exact: true })).toBeVisible()
   await expect(page.getByText("1 matching customer", { exact: true })).toBeVisible()
   await page.getByRole("button", { name: "Clear Filters", exact: true }).click()
 
+  await page.getByRole("button", { name: "More Filters" }).click()
   await page.getByRole("combobox", { name: "Customer Response" }).selectOption("Not contacted")
   await page.setViewportSize({ width: 390, height: 844 })
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)

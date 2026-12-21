@@ -8,7 +8,7 @@
 - Use April through March for financial years, Asia/Kolkata for the business day, and en-IN formatting for INR. Default date display is DD/MM/YYYY.
 - Follow-up outcomes and purchase activity are independent. Preserve conversations when appending history or resolving a purchase alert.
 - Derive operational follow-up queues from current task evidence and the Kolkata business day. Keep saved response and callback history compatible with older snapshots.
-- Require explicit person and communication method for each new follow-up interaction. Keep attribution on each history record and preserve missing values on legacy records.
+- Require explicit person, communication method and response for each new interaction. Preserve attribution and missing legacy values. Derive stage and next action from the recorded response and selected action. The marketing workspace shows verified non-financial purchase information only. Enforce future Owner and Staff access at the backend.
 - The future production stack is a private GitHub repository, NeonDB PostgreSQL, a secure backend API and Vercel. Development and verification use the local repository adapters and isolated fictional data.
 - Measure inactivity against confirmed coverage for the relevant report. Consolidate customer follow-ups while tracking reason scope and purchase episode independently. Treat purchase windows, sales-decline signals and cross-selling as provisional.
 - Keep provisional thresholds in domain logic, and document any changes. Credit notes, cancellations, cess and cash sales need confirmed requirements before adding accounting rules.

@@ -37,20 +37,69 @@ describe("product sales and purchasing", () => {
     expect(summary).not.toHaveProperty("quantity")
   })
 
-  it("uses distinct dates, a flexible window, and confirmed coverage for overdue decisions", () => {
+  it("uses distinct dates, a fixed 7-day grace period, and confirmed coverage for overdue decisions", () => {
     const dates = ["2026-01-01", "2026-01-01", "2026-01-31", "2026-03-02", "2026-05-01", "2026-06-30"]
-    const activity = purchaseActivity(dates, "2026-08-24", "2026-12-07", "Usage-Based Consumable")
-    expect(activity).toMatchObject({ cycle: 45, start: "2026-07-30", end: "2026-08-29", occasions: 5,
-      since: 55, variation: 30, status: "Purchase expected" })
-    expect(purchaseActivity(dates, "2026-08-30", DEMO_TODAY, "Usage-Based Consumable").overdue).toBe(true)
+    expect(purchaseActivity(dates, "2026-08-13", "2026-12-07", "Usage-Based Consumable")).toMatchObject({
+      cycle: 45, expected: "2026-08-14", graceDays: 7, graceEnd: "2026-08-21",
+      start: "2026-08-14", end: "2026-08-21", occasions: 5, since: 44, variation: 30,
+      overdue: false, overdueDays: 0, inGracePeriod: false, status: "On track",
+    })
+    expect(purchaseActivity(dates, "2026-08-14", "2026-12-07", "Usage-Based Consumable")).toMatchObject({
+      expected: "2026-08-14", graceEnd: "2026-08-21",
+      overdue: false, overdueDays: 0, inGracePeriod: false, status: "Purchase expected",
+    })
+    for (let day = 1; day <= 7; day++) {
+      const coverage = addDays("2026-08-14", day)
+      expect(purchaseActivity(dates, coverage, "2026-12-07", "Usage-Based Consumable")).toMatchObject({
+        expected: "2026-08-14", graceDays: 7, graceEnd: "2026-08-21",
+        overdue: false, overdueDays: 0, inGracePeriod: true, status: "Purchase expected",
+      })
+    }
+    expect(purchaseActivity(dates, "2026-08-22", DEMO_TODAY, "Usage-Based Consumable")).toMatchObject({
+      expected: "2026-08-14", graceDays: 7, graceEnd: "2026-08-21",
+      overdue: true, overdueDays: 1, inGracePeriod: false, status: "Follow-up required",
+    })
+    expect(purchaseActivity([...dates, "2026-08-18"], "2026-08-25", DEMO_TODAY, "Usage-Based Consumable")).toMatchObject({
+      last: "2026-08-18", cycle: 49, expected: "2026-10-06", graceEnd: "2026-10-13",
+      overdue: false, overdueDays: 0, status: "On track",
+    })
+    expect(purchaseActivity([...dates, "2026-08-25"], "2026-08-25", DEMO_TODAY, "Usage-Based Consumable")).toMatchObject({
+      last: "2026-08-25", cycle: 56, expected: "2026-10-20", graceEnd: "2026-10-27",
+      overdue: false, overdueDays: 0, status: "On track",
+    })
     expect(purchaseActivity(dates.slice(0, 3), DEMO_TODAY, DEMO_TODAY, "Recurring Service"))
-      .toMatchObject({ cycle: null, status: "Insufficient history" })
+      .toMatchObject({ cycle: null, expected: null, graceEnd: null, overdueDays: 0, status: "Insufficient history" })
     expect(purchaseActivity(["2026-01-01", "2026-01-11", "2026-01-21", "2026-01-31", "2026-05-01", "2026-08-01"],
-      DEMO_TODAY, DEMO_TODAY, "Recurring Service")).toMatchObject({ cycle: null, start: null, overdue: false, pattern: "Irregular" })
+      DEMO_TODAY, DEMO_TODAY, "Recurring Service")).toMatchObject({ cycle: null, start: null, expected: null, graceEnd: null, overdue: false, overdueDays: 0, pattern: "Irregular" })
     for (const nature of ["Durable", "Requirement-Based"] as const) {
       expect(purchaseActivity(dates, DEMO_TODAY, DEMO_TODAY, nature))
-        .toMatchObject({ cycle: null, start: null, end: null, overdue: false, review: true })
+        .toMatchObject({ cycle: null, start: null, end: null, expected: null, graceEnd: null, overdue: false, overdueDays: 0, review: true })
     }
+  })
+
+  it("applies the fixed 7-day grace period consistently across category-level predictions", () => {
+    const state = createDemoState()
+    const rows = productTransactions(state).filter(row => row.customer.id === "ob-1" && row.product.id === "paper")
+    const last = rows.reduce((max, row) => row.date > max ? row.date : max, "")
+    const initial = customerPurchaseActivity(rows, DEMO_TODAY, DEMO_TODAY)
+    const category = initial.find(row => row.scope === "Category" && row.id === "stationery")!
+    const product = initial.find(row => row.scope === "Product" && row.id === "paper")!
+    expect(category.cycle).toBe(product.cycle)
+    expect(category.expected).toBe(addDays(last, category.cycle!))
+    expect(category.graceDays).toBe(7)
+    expect(category.graceEnd).toBe(addDays(category.expected!, 7))
+    expect(product.graceEnd).toBe(category.graceEnd)
+
+    const duringGrace = customerPurchaseActivity(rows, category.graceEnd!, DEMO_TODAY)
+      .find(row => row.scope === "Category" && row.id === "stationery")!
+    expect(duringGrace).toMatchObject({ overdue: false, overdueDays: 0, inGracePeriod: true })
+    expect(productFollowUpReasons([duringGrace], category.graceEnd!)).toEqual([])
+
+    const day8 = addDays(category.graceEnd!, 1)
+    const overdue = customerPurchaseActivity(rows, day8, DEMO_TODAY)
+      .find(row => row.scope === "Category" && row.id === "stationery")!
+    expect(overdue).toMatchObject({ overdue: true, overdueDays: 1, inGracePeriod: false })
+    expect(productFollowUpReasons([overdue], day8).some(reason => reason.id.startsWith("Category:stationery:"))).toBe(true)
   })
 
   it("keeps scoped reasons on an active account and clears only the purchased scope", () => {

@@ -14,5 +14,5 @@
     "skipLibCheck": true,
     "paths": { "@/*": ["./src/*"] }
   },
-  "include": ["src", "tests", "*.config.ts"]
+  "include": ["src", "tests", "server", "api", "*.config.ts"]
 }

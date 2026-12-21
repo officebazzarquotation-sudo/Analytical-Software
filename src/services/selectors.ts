@@ -22,11 +22,15 @@ export function customerOverview(state: DemoState, today: string) {
     const invoiceStart = state.coverageStart?.invoice
     const incompleteInvoiceHistory = Boolean(activity.last && invoiceStart && activity.last < invoiceStart)
     const transactions = customerItems.get(customer.id) ?? []
-    const purchase = customerPurchaseActivity(transactions, state.coverage.items < today ? state.coverage.items : today, today)
+    const itemCoverage = state.coverage.items && state.coverage.invoice
+      ? (state.coverage.items < state.coverage.invoice ? state.coverage.items : state.coverage.invoice)
+      : ""
+    const itemAsOf = itemCoverage ? (itemCoverage < today ? itemCoverage : today) : ""
+    const purchase = customerPurchaseActivity(transactions, itemAsOf, today)
     return {
       customer, invoices, activity, purchase, transactions, group: customerGroup(customer.name),
       followUp: buildFollowUp(customer, activity, customerEvents.get(customer.id) ?? [], today,
-        productFollowUpReasons(purchase, state.coverage.items), incompleteInvoiceHistory),
+        productFollowUpReasons(purchase, itemAsOf), incompleteInvoiceHistory),
       totals: summarizeInvoices(invoices),
     }
   })

@@ -71,6 +71,12 @@ export function ProductActivityTable({ rows, scope, showCustomer = true }: {
           <DialogDescription>Purchase activity details based on verified history.</DialogDescription></DialogHeader>
         <dl className="invoice-fields">
           <div><dt>Item coverage through</dt><dd>{date(state.coverage.items)}</dd></div>
+          <div><dt>Last purchase date</dt><dd>{date(selected.last)}</dd></div>
+          <div><dt>Purchase cycle</dt><dd>{selected.reliable && selected.cycle != null ? formatDays(selected.cycle) : "—"}</dd></div>
+          <div><dt>Expected purchase date</dt><dd>{selected.reliable && selected.expected ? date(selected.expected) : "—"}</dd></div>
+          <div><dt>Grace period</dt><dd>{formatDays(selected.graceDays)}</dd></div>
+          <div><dt>Grace period end date</dt><dd>{selected.reliable && selected.graceEnd ? date(selected.graceEnd) : "—"}</dd></div>
+          <div><dt>Overdue days after grace period</dt><dd>{selected.reliable && selected.graceEnd ? formatDays(selected.overdueDays) : "—"}</dd></div>
           <div><dt>Expected window</dt><dd>{purchaseWindow(selected, date)}</dd></div>
           <div><dt>Recent purchase dates</dt><dd>{recent.map(date).join(", ")}</dd></div>
           <div><dt>Recent intervals</dt><dd>{intervals.length ? intervals.map(formatDays).join(", ") : "—"}</dd></div>
