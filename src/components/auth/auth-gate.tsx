@@ -1,7 +1,5 @@
-import { useState } from "react"
-import { BarChart3, LockKeyhole } from "lucide-react"
-import { Field } from "@/components/common"
-import { Button } from "@/components/ui/button"
+import { useId, useState } from "react"
+import { Eye, EyeOff, Lock, User } from "lucide-react"
 import { loginWithPassword, setupOwner, type AuthUser } from "@/repositories/neon-repository"
 
 export function AuthGate({ needsSetup, onAuthenticated }: {
@@ -9,18 +7,24 @@ export function AuthGate({ needsSetup, onAuthenticated }: {
   onAuthenticated: (user: AuthUser) => void
 }) {
   const [name, setName] = useState("")
-  const [email, setEmail] = useState("")
+  const [username, setUsername] = useState("")
   const [password, setPassword] = useState("")
+  const [showPassword, setShowPassword] = useState(false)
+  const [helpText, setHelpText] = useState("")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
+  const nameId = useId()
+  const usernameId = useId()
+  const passwordId = useId()
 
   async function submit() {
     setError("")
+    setHelpText("")
     setBusy(true)
     try {
       const user = needsSetup
-        ? await setupOwner({ name, email, password })
-        : await loginWithPassword({ email, password })
+        ? await setupOwner({ name, email: username, password })
+        : await loginWithPassword({ email: username, password })
       onAuthenticated(user)
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : "Authentication failed.")
@@ -29,37 +33,104 @@ export function AuthGate({ needsSetup, onAuthenticated }: {
     }
   }
 
-  return <main className="startup">
-    <section className="panel" style={{ width: "min(420px, 92vw)", textAlign: "left" }} aria-label={needsSetup ? "Create Owner account" : "Sign in"}>
-      <div className="inline-actions" style={{ marginBottom: 12 }}>
-        <span className="brand-icon"><BarChart3 size={20} strokeWidth={2.4} /></span>
-        <div>
-          <h1 style={{ margin: 0, fontSize: "1.2rem" }}>OB Analytical Software</h1>
-          <p className="cell-note" style={{ margin: 0 }}>Neon PostgreSQL Cloud Workspace</p>
+  return <main className="auth-screen">
+    <section className="auth-card" aria-label={needsSetup ? "Create Owner account" : "Login"}>
+      <header className="auth-header">
+        <h1 className="auth-title">{needsSetup ? "Setup Owner" : "Login"}</h1>
+        <p className="auth-subtitle">
+          {needsSetup ? "Create the first workspace Owner account" : "Sign in to your account"}
+        </p>
+      </header>
+
+      {error && <p role="alert" className="auth-message auth-error">{error}</p>}
+      {helpText && <p role="status" className="auth-message auth-info">{helpText}</p>}
+
+      <form className="auth-form" onSubmit={event => { event.preventDefault(); void submit() }}>
+        {needsSetup && <div className="auth-field">
+          <label className="sr-only" htmlFor={nameId}>Full name</label>
+          <User className="auth-field-icon" size={17} strokeWidth={1.8} aria-hidden="true" />
+          <input
+            id={nameId}
+            className="auth-input"
+            type="text"
+            placeholder="Full name"
+            required
+            maxLength={100}
+            value={name}
+            onChange={event => setName(event.target.value)}
+            autoComplete="name"
+          />
+        </div>}
+
+        <div className="auth-field">
+          <label className="sr-only" htmlFor={usernameId}>Username</label>
+          <User className="auth-field-icon" size={17} strokeWidth={1.8} aria-hidden="true" />
+          <input
+            id={usernameId}
+            className="auth-input"
+            type="text"
+            placeholder="Username"
+            required
+            value={username}
+            onChange={event => setUsername(event.target.value)}
+            autoComplete="username"
+          />
         </div>
-      </div>
-      <p style={{ marginTop: 8, marginBottom: 16 }}>
-        {needsSetup
-          ? "Create the first Owner account to enable role-based access for this workspace."
-          : "Sign in with your Owner or Staff account."}
-      </p>
-      {error && <p role="alert" className="feedback error">{error}</p>}
-      <form className="form-grid" onSubmit={event => { event.preventDefault(); void submit() }}>
-        {needsSetup && <Field label="Full name">
-          <input className="control" required maxLength={100} value={name} onChange={event => setName(event.target.value)} autoComplete="name" />
-        </Field>}
-        <Field label="Login ID">
-          <input className="control" type="text" required value={email} placeholder="Owner or Staff"
-            onChange={event => setEmail(event.target.value)} autoComplete="username" />
-        </Field>
-        <Field label="Password">
-          <input className="control" type="password" required minLength={needsSetup ? 8 : 1} value={password}
-            onChange={event => setPassword(event.target.value)} autoComplete={needsSetup ? "new-password" : "current-password"} />
-        </Field>
-        <Button type="submit" disabled={busy}>
-          <LockKeyhole size={16} aria-hidden="true" />
-          {busy ? "Please wait…" : needsSetup ? "Create Owner account" : "Sign in"}
-        </Button>
+
+        <div className="auth-field">
+          <label className="sr-only" htmlFor={passwordId}>Password</label>
+          <Lock className="auth-field-icon" size={17} strokeWidth={1.8} aria-hidden="true" />
+          <input
+            id={passwordId}
+            className="auth-input auth-input-password"
+            type={showPassword ? "text" : "password"}
+            placeholder="Password"
+            required
+            minLength={needsSetup ? 8 : 1}
+            value={password}
+            onChange={event => setPassword(event.target.value)}
+            autoComplete={needsSetup ? "new-password" : "current-password"}
+          />
+          <button
+            type="button"
+            className="auth-eye"
+            aria-label={showPassword ? "Hide password" : "Show password"}
+            onClick={() => setShowPassword(value => !value)}
+          >
+            {showPassword ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
+          </button>
+        </div>
+
+        {!needsSetup && <div className="auth-forgot-row">
+          <button
+            type="button"
+            className="auth-link"
+            onClick={() => {
+              setError("")
+              setHelpText("Contact the workspace Owner to reset your password.")
+            }}
+          >
+            Forgot password?
+          </button>
+        </div>}
+
+        <button className="auth-submit" type="submit" disabled={busy}>
+          {busy ? "Please wait…" : needsSetup ? "Create Owner" : "Login"}
+        </button>
+
+        {!needsSetup && <p className="auth-footer">
+          Don’t have an account?{" "}
+          <button
+            type="button"
+            className="auth-link"
+            onClick={() => {
+              setError("")
+              setHelpText("Accounts are created by the workspace Owner in Settings → User Management.")
+            }}
+          >
+            Contact Owner
+          </button>
+        </p>}
       </form>
     </section>
   </main>
