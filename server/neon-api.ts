@@ -16,7 +16,8 @@ import {
 } from "./auth"
 import {
   applyWorkbookToNeon, confirmImportDeletionDb, getSyncState,
-  loadWorkspaceState, markNotificationsReadDb, previewImportDeletionDb,
+  loadBootstrapState, loadInvoicesChunk, loadItemsChunk, loadWorkspaceState,
+  markNotificationsReadDb, previewImportDeletionDb,
   saveCustomerMobilesDb, saveFollowUpDb, saveProductDb, saveSettingsDb,
 } from "./neon-db"
 
@@ -342,7 +343,7 @@ export async function handleNeonApi(
         }
         await applyWorkbookToNeon(sql, user.id, current, opened.plan, new Date().toISOString())
         openWorkbooks.delete(token)
-        sendJson(request, response, 200, await loadWorkspaceState(sql, "owner"))
+        sendJson(request, response, 200, { ok: true })
         return
       }
       sendJson(request, response, 400, { error: "This workbook action is unavailable." })
@@ -358,9 +359,26 @@ export async function handleNeonApi(
         case "load":
           sendJson(request, response, 200, await loadWorkspaceState(sql, user.role))
           return
+        case "loadBootstrap":
+          sendJson(request, response, 200, await loadBootstrapState(sql, user.role))
+          return
+        case "loadInvoicesChunk": {
+          const offset = z.number().int().min(0).parse(args[0])
+          const limit = z.number().int().min(1).max(10_000).parse(args[1] ?? 10_000)
+          const invoices = await loadInvoicesChunk(sql, user.role, offset, limit)
+          sendJson(request, response, 200, { invoices })
+          return
+        }
+        case "loadItemsChunk": {
+          const offset = z.number().int().min(0).parse(args[0])
+          const limit = z.number().int().min(1).max(15_000).parse(args[1] ?? 15_000)
+          const invoiceItems = await loadItemsChunk(sql, user.role, offset, limit)
+          sendJson(request, response, 200, { invoiceItems })
+          return
+        }
         case "saveFollowUp": {
           const [customerId, purchaseDate, form, reasons, mobiles, submission] = args
-          await saveFollowUpDb(
+          const patch = await saveFollowUpDb(
             sql, user.role, user.id,
             identifier.parse(customerId),
             z.string().nullable().parse(purchaseDate),
@@ -369,27 +387,31 @@ export async function handleNeonApi(
             mobileEdit.nullish().parse(mobiles) ?? undefined,
             identifier.nullish().parse(submission) ?? undefined,
           )
-          sendJson(request, response, 200, await loadWorkspaceState(sql, user.role))
+          sendJson(request, response, 200, { ok: true, patch })
           return
         }
-        case "saveCustomerMobiles":
-          await saveCustomerMobilesDb(sql, identifier.parse(args[0]), mobileEdit.parse(args[1]))
-          sendJson(request, response, 200, await loadWorkspaceState(sql, user.role))
+        case "saveCustomerMobiles": {
+          const patch = await saveCustomerMobilesDb(sql, identifier.parse(args[0]), mobileEdit.parse(args[1]))
+          sendJson(request, response, 200, { ok: true, patch })
           return
-        case "markNotificationsRead":
-          await markNotificationsReadDb(sql, textList.parse(args[0]))
-          sendJson(request, response, 200, await loadWorkspaceState(sql, user.role))
+        }
+        case "markNotificationsRead": {
+          const patch = await markNotificationsReadDb(sql, textList.parse(args[0]))
+          sendJson(request, response, 200, { ok: true, patch })
           return
-        case "saveProduct":
+        }
+        case "saveProduct": {
           if (!requireOwner(user, response, request)) return
-          await saveProductDb(sql, identifier.parse(args[0]), identifier.parse(args[1]), z.enum(PURCHASING_NATURES).parse(args[2]))
-          sendJson(request, response, 200, await loadWorkspaceState(sql, "owner"))
+          const patch = await saveProductDb(sql, identifier.parse(args[0]), identifier.parse(args[1]), z.enum(PURCHASING_NATURES).parse(args[2]))
+          sendJson(request, response, 200, { ok: true, patch })
           return
-        case "saveSettings":
+        }
+        case "saveSettings": {
           if (!requireOwner(user, response, request)) return
-          await saveSettingsDb(sql, settingsSchema.parse(args[0]))
-          sendJson(request, response, 200, await loadWorkspaceState(sql, "owner"))
+          const patch = await saveSettingsDb(sql, settingsSchema.parse(args[0]))
+          sendJson(request, response, 200, { ok: true, patch })
           return
+        }
         case "previewImportDeletion":
           if (!requireOwner(user, response, request)) return
           sendJson(request, response, 200, await previewImportDeletionDb(sql, identifier.parse(args[0])))
@@ -397,7 +419,7 @@ export async function handleNeonApi(
         case "confirmImportDeletion":
           if (!requireOwner(user, response, request)) return
           await confirmImportDeletionDb(sql, user.id, identifier.parse(args[0]), identifier.parse(args[1]))
-          sendJson(request, response, 200, await loadWorkspaceState(sql, "owner"))
+          sendJson(request, response, 200, { ok: true })
           return
         default:
           sendJson(request, response, 400, { error: "This action is unavailable." })

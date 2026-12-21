@@ -24,6 +24,293 @@ const defaultSettings: Settings = {
   theme: "light",
 }
 
+const MAX_INVOICE_CHUNK = 10_000
+const MAX_ITEM_CHUNK = 15_000
+
+function mapCustomer(row: { id: string; name: string; city: string; mobile_numbers: string[] | null }): Customer {
+  return {
+    id: row.id,
+    name: row.name,
+    city: row.city ?? "",
+    mobileNumbers: Array.isArray(row.mobile_numbers) ? row.mobile_numbers : [],
+  }
+}
+
+function mapFollowUp(row: {
+  id: string; customer_id: string; task_id: string | null; follow_up_by: string | null;
+  communication_method: CommunicationMethod | null; contact_date: string; purchase_date: string | null;
+  response: FollowUpEvent["response"]; remarks: string; next_date: string | null;
+  status: FollowUpEvent["status"]; reason_ids: string[] | null; created_at: string | null
+}): FollowUpEvent {
+  return {
+    id: row.id,
+    customerId: row.customer_id,
+    taskId: row.task_id ?? undefined,
+    followUpBy: row.follow_up_by ?? undefined,
+    communicationMethod: row.communication_method ?? undefined,
+    contactDate: row.contact_date,
+    purchaseDate: row.purchase_date ?? null,
+    response: row.response,
+    remarks: row.remarks ?? "",
+    nextDate: row.next_date ?? "",
+    status: row.status,
+    reasonIds: Array.isArray(row.reason_ids) ? row.reason_ids : [],
+    createdAt: row.created_at ?? undefined,
+  }
+}
+
+function mapInvoice(row: Record<string, unknown>, isOwner: boolean): Invoice {
+  if (!isOwner) {
+    return {
+      customerId: String(row.customer_id),
+      // Financial amounts strictly withheld for Staff role.
+      source: {
+        billNo: String(row.bill_no), poNo: "", billDate: String(row.bill_date), poDate: "", cd: "",
+        partyName: String(row.party_name), cityName: String(row.city_name ?? ""), partyGstinNo: "",
+        gstAssessableAmount: 0, stateTaxAmount: null, centralTaxAmount: null,
+        integratedTaxAmount: null, cessAmount: 0, billAmount: 0,
+      },
+    }
+  }
+  return {
+    customerId: String(row.customer_id),
+    importBatch: row.import_batch_id ? String(row.import_batch_id) : undefined,
+    source: {
+      billNo: String(row.bill_no),
+      poNo: String(row.po_no ?? ""),
+      billDate: String(row.bill_date),
+      poDate: String(row.po_date ?? ""),
+      rawPoDate: row.raw_po_date ? String(row.raw_po_date) : undefined,
+      cd: String(row.cd ?? ""),
+      partyName: String(row.party_name),
+      cityName: String(row.city_name ?? ""),
+      partyGstinNo: String(row.party_gstin_no ?? ""),
+      gstAssessableAmount: Number(row.gst_assessable_paise),
+      stateTaxAmount: row.state_tax_paise === null ? null : Number(row.state_tax_paise),
+      centralTaxAmount: row.central_tax_paise === null ? null : Number(row.central_tax_paise),
+      integratedTaxAmount: row.integrated_tax_paise === null ? null : Number(row.integrated_tax_paise),
+      cessAmount: Number(row.cess_paise ?? 0),
+      billAmount: Number(row.bill_amount_paise),
+    },
+  }
+}
+
+function mapItem(row: Record<string, unknown>, isOwner: boolean): InvoiceItem {
+  return {
+    id: String(row.id),
+    invoiceBillNo: String(row.invoice_bill_no),
+    productId: String(row.product_id),
+    quantity: Number(row.quantity),
+    // Rates and amounts strictly withheld for Staff role.
+    ratePaise: isOwner ? Number(row.rate_paise) : 0,
+    amountPaise: isOwner ? Number(row.amount_paise) : 0,
+    source: {
+      billNoA: String(row.source_bill_no_a),
+      billNoC: String(row.source_bill_no_c),
+      ri: String(row.source_ri ?? ""),
+      row: Number(row.source_row),
+      batch: String(row.import_batch_id ?? ""),
+      billDate: row.source_bill_date ? String(row.source_bill_date) : undefined,
+      sheet: row.source_sheet === null || row.source_sheet === undefined ? undefined : Number(row.source_sheet),
+    },
+  }
+}
+
+export async function loadBootstrapState(sql: Sql, role: UserRole) {
+  const isOwner = role === "owner"
+  const [
+    customerRows, categoryRows, productRows, followUpRows,
+    coverageRows, settingsRows, readRows, syncState,
+    countsRow, importRows, deletedRows,
+  ] = await Promise.all([
+    sql.query(`SELECT id, name, city, mobile_numbers FROM customers ORDER BY name`),
+    sql.query(`SELECT id, name FROM product_categories ORDER BY name`),
+    sql.query(`SELECT id, name, normalized_name, category_id, nature, unit, active FROM products ORDER BY name`),
+    sql.query(
+      `SELECT id, customer_id, task_id, follow_up_by, communication_method,
+              contact_date::text AS contact_date, purchase_date::text AS purchase_date,
+              response, remarks, next_date::text AS next_date, status, reason_ids,
+              created_at::text AS created_at
+         FROM follow_up_events
+        ORDER BY created_at ASC, id ASC`,
+    ),
+    sql.query(`SELECT report_type, coverage_start::text AS coverage_start, covered_through::text AS covered_through FROM report_coverage`),
+    sql.query(`SELECT company_name, financial_year, amount_type, date_format, theme FROM workspace_settings WHERE id = 1`),
+    sql.query(`SELECT notification_id FROM read_notifications`),
+    getSyncState(sql),
+    sql.query(
+      `SELECT
+        (SELECT count(*)::int FROM invoices) AS invoice_count,
+        (SELECT count(*)::int FROM invoice_items) AS item_count`,
+    ),
+    isOwner
+      ? sql.query(
+          `SELECT id, report_type, source_label, imported_at::text AS imported_at,
+                  added_count, duplicate_count, rejected_count, total_count, unmatched_count,
+                  review_count, replacements_count, coverage_through::text AS coverage_through,
+                  reported_from::text AS reported_from, reported_to::text AS reported_to,
+                  latest_transaction::text AS latest_transaction, duplicate_refs, workbook_summary
+             FROM import_runs
+            ORDER BY imported_at DESC`,
+        )
+      : Promise.resolve([]),
+    isOwner
+      ? sql.query(
+          `SELECT record_snapshot, deleted_at::text AS deleted_at, removed_count, shared_count, dependent_count, backup_label
+             FROM deleted_import_runs
+            ORDER BY deleted_at DESC`,
+        )
+      : Promise.resolve([]),
+  ])
+
+  const coverage: Record<TransactionReportType, string> = { invoice: "", items: "" }
+  const coverageStart: Partial<Record<TransactionReportType, string>> = {}
+  for (const row of coverageRows as Array<{ report_type: TransactionReportType; coverage_start: string | null; covered_through: string | null }>) {
+    coverage[row.report_type] = row.covered_through ?? ""
+    if (row.coverage_start) coverageStart[row.report_type] = row.coverage_start
+  }
+
+  const sRow = settingsRows[0] as {
+    company_name: string; financial_year: number; amount_type: Settings["amountType"];
+    date_format: Settings["dateFormat"]; theme: Settings["theme"]
+  } | undefined
+  const settings: Settings = sRow ? {
+    companyName: sRow.company_name,
+    financialYear: Number(sRow.financial_year),
+    amountType: sRow.amount_type,
+    dateFormat: sRow.date_format,
+    theme: sRow.theme,
+  } : defaultSettings
+
+  const counts = countsRow[0] as { invoice_count: number; item_count: number } | undefined
+
+  const imports: ImportRecord[] = isOwner
+    ? (importRows as Array<{
+        id: string; report_type: ReportType; source_label: string; imported_at: string;
+        added_count: number; duplicate_count: number; rejected_count: number;
+        total_count: number | null; unmatched_count: number | null; review_count: number | null;
+        replacements_count: number | null; coverage_through: string | null;
+        reported_from: string | null; reported_to: string | null; latest_transaction: string | null;
+        duplicate_refs: string[] | null; workbook_summary: ImportRecord["workbook"] | null
+      }>).map(row => ({
+        id: row.id,
+        reportType: row.report_type,
+        fileName: row.source_label,
+        importedAt: row.imported_at,
+        added: Number(row.added_count),
+        duplicates: Number(row.duplicate_count),
+        rejected: Number(row.rejected_count),
+        total: row.total_count ?? undefined,
+        unmatched: row.unmatched_count ?? undefined,
+        review: row.review_count ?? undefined,
+        replacements: row.replacements_count ?? undefined,
+        coverageThrough: row.coverage_through ?? undefined,
+        reportedFrom: row.reported_from ?? undefined,
+        reportedTo: row.reported_to ?? undefined,
+        latestTransaction: row.latest_transaction ?? undefined,
+        duplicateRefs: row.duplicate_refs ?? undefined,
+        workbook: row.workbook_summary ?? undefined,
+      }))
+    : []
+
+  const deletedImports: ImportDeletion[] = isOwner
+    ? (deletedRows as Array<{
+        record_snapshot: ImportRecord; deleted_at: string;
+        removed_count: number; shared_count: number; dependent_count: number; backup_label: string
+      }>).map(row => ({
+        record: row.record_snapshot,
+        deletedAt: row.deleted_at,
+        removed: Number(row.removed_count),
+        shared: Number(row.shared_count),
+        dependent: Number(row.dependent_count),
+        backup: row.backup_label,
+      }))
+    : []
+
+  return {
+    version: 2 as const,
+    mode: "live" as const,
+    coverageStart,
+    customers: (customerRows as Array<{ id: string; name: string; city: string; mobile_numbers: string[] | null }>).map(mapCustomer),
+    categories: (categoryRows as Array<{ id: string; name: string }>).map(row => ({ id: row.id, name: row.name })),
+    products: (productRows as Array<{
+      id: string; name: string; normalized_name: string; category_id: string;
+      nature: PurchasingNature; unit: string | null; active: boolean
+    }>).map(row => ({
+      id: row.id, name: row.name, normalizedName: row.normalized_name, categoryId: row.category_id,
+      nature: row.nature, unit: row.unit, active: row.active,
+    })),
+    followUps: (followUpRows as Parameters<typeof mapFollowUp>[0][]).map(mapFollowUp),
+    imports,
+    deletedImports,
+    readNotifications: (readRows as Array<{ notification_id: string }>).map(row => row.notification_id),
+    settings,
+    coverage,
+    syncRevision: syncState.revision,
+    invoiceCount: Number(counts?.invoice_count ?? 0),
+    itemCount: Number(counts?.item_count ?? 0),
+    invoiceChunkSize: MAX_INVOICE_CHUNK,
+    itemChunkSize: MAX_ITEM_CHUNK,
+  }
+}
+
+export async function loadInvoicesChunk(sql: Sql, role: UserRole, offset: number, limit: number): Promise<Invoice[]> {
+  const isOwner = role === "owner"
+  const safeOffset = Math.max(0, Math.floor(offset))
+  const safeLimit = Math.min(MAX_INVOICE_CHUNK, Math.max(1, Math.floor(limit)))
+  const rows = isOwner
+    ? await sql.query(
+        `SELECT bill_no, customer_id, import_batch_id, po_no, bill_date::text AS bill_date,
+                po_date::text AS po_date, raw_po_date, cd, party_name, city_name, party_gstin_no,
+                gst_assessable_paise::text AS gst_assessable_paise,
+                state_tax_paise::text AS state_tax_paise,
+                central_tax_paise::text AS central_tax_paise,
+                integrated_tax_paise::text AS integrated_tax_paise,
+                cess_paise::text AS cess_paise,
+                bill_amount_paise::text AS bill_amount_paise
+           FROM invoices
+          ORDER BY bill_date ASC, bill_no ASC
+          LIMIT $1 OFFSET $2`,
+        [safeLimit, safeOffset],
+      )
+    : await sql.query(
+        `SELECT bill_no, customer_id, bill_date::text AS bill_date, party_name, city_name
+           FROM invoices
+          ORDER BY bill_date ASC, bill_no ASC
+          LIMIT $1 OFFSET $2`,
+        [safeLimit, safeOffset],
+      )
+  return (rows as Record<string, unknown>[]).map(row => mapInvoice(row, isOwner))
+}
+
+export async function loadItemsChunk(sql: Sql, role: UserRole, offset: number, limit: number): Promise<InvoiceItem[]> {
+  const isOwner = role === "owner"
+  const safeOffset = Math.max(0, Math.floor(offset))
+  const safeLimit = Math.min(MAX_ITEM_CHUNK, Math.max(1, Math.floor(limit)))
+  const rows = isOwner
+    ? await sql.query(
+        `SELECT id, invoice_bill_no, product_id, import_batch_id,
+                quantity::text AS quantity, rate_paise::text AS rate_paise, amount_paise::text AS amount_paise,
+                source_bill_no_a, source_bill_no_c, source_ri, source_row, source_sheet,
+                source_bill_date::text AS source_bill_date
+           FROM invoice_items
+          ORDER BY invoice_bill_no ASC, source_row ASC, id ASC
+          LIMIT $1 OFFSET $2`,
+        [safeLimit, safeOffset],
+      )
+    : await sql.query(
+        `SELECT id, invoice_bill_no, product_id, import_batch_id,
+                quantity::text AS quantity,
+                source_bill_no_a, source_bill_no_c, source_ri, source_row, source_sheet,
+                source_bill_date::text AS source_bill_date
+           FROM invoice_items
+          ORDER BY invoice_bill_no ASC, source_row ASC, id ASC
+          LIMIT $1 OFFSET $2`,
+        [safeLimit, safeOffset],
+      )
+  return (rows as Record<string, unknown>[]).map(row => mapItem(row, isOwner))
+}
+
 function normalizeName(name: string) {
   return name.trim().replace(/\s+/g, " ").toLowerCase()
 }
@@ -346,8 +633,8 @@ export async function loadWorkspaceState(sql: Sql, role: UserRole): Promise<Demo
 }
 
 export async function saveCustomerMobilesDb(sql: Sql, customerId: string, edit: MobileEdit) {
-  const rows = await sql.query(`SELECT id, mobile_numbers FROM customers WHERE id = $1`, [customerId])
-  const row = rows[0] as { id: string; mobile_numbers: string[] | null } | undefined
+  const rows = await sql.query(`SELECT id, name, city, mobile_numbers FROM customers WHERE id = $1`, [customerId])
+  const row = rows[0] as { id: string; name: string; city: string; mobile_numbers: string[] | null } | undefined
   if (!row) throw new Error("Customer was not found.")
   const current = Array.isArray(row.mobile_numbers) ? row.mobile_numbers : []
   if (JSON.stringify(current) !== JSON.stringify(edit.before)) {
@@ -359,6 +646,8 @@ export async function saveCustomerMobilesDb(sql: Sql, customerId: string, edit: 
     [customerId, JSON.stringify(mobiles)],
   )
   await bumpSync(sql)
+  const sync = await getSyncState(sql)
+  return { syncRevision: sync.revision, customer: mapCustomer({ ...row, mobile_numbers: mobiles }) }
 }
 
 export async function saveFollowUpDb(
@@ -377,14 +666,98 @@ export async function saveFollowUpDb(
     const existing = await sql.query(`SELECT id, customer_id FROM follow_up_events WHERE id = $1 OR submission_id = $2 LIMIT 1`, [id, submissionId])
     const found = existing[0] as { id: string; customer_id: string } | undefined
     if (found) {
-      if (found.customer_id === customerId) return
+      if (found.customer_id === customerId) {
+        const [evRows, sync] = await Promise.all([
+          sql.query(
+            `SELECT id, customer_id, task_id, follow_up_by, communication_method,
+                    contact_date::text AS contact_date, purchase_date::text AS purchase_date,
+                    response, remarks, next_date::text AS next_date, status, reason_ids,
+                    created_at::text AS created_at
+               FROM follow_up_events WHERE customer_id = $1 ORDER BY created_at ASC, id ASC`,
+            [customerId],
+          ),
+          getSyncState(sql),
+        ])
+        return { syncRevision: sync.revision, customerId, followUps: (evRows as Parameters<typeof mapFollowUp>[0][]).map(mapFollowUp) }
+      }
       throw new Error("This follow-up submission ID is already in use.")
     }
   }
   const today = businessToday()
   const data = followUpSchema(today).parse(input)
-  const state = await loadWorkspaceState(sql, role)
-  const account = customerOverview(state, today).find(row => row.customer.id === customerId)
+
+  // Fast single-customer load (avoids loading all 114k+ rows on Vercel for every follow-up save).
+  const isOwner = role === "owner"
+  const [customerRows, categoryRows, productRows, eventRows, coverageRows, settingsRows, invoiceRows, itemRows] = await Promise.all([
+    sql.query(`SELECT id, name, city, mobile_numbers FROM customers WHERE id = $1`, [customerId]),
+    sql.query(`SELECT id, name FROM product_categories`),
+    sql.query(`SELECT id, name, normalized_name, category_id, nature, unit, active FROM products`),
+    sql.query(
+      `SELECT id, customer_id, task_id, follow_up_by, communication_method,
+              contact_date::text AS contact_date, purchase_date::text AS purchase_date,
+              response, remarks, next_date::text AS next_date, status, reason_ids,
+              created_at::text AS created_at
+         FROM follow_up_events WHERE customer_id = $1 ORDER BY created_at ASC, id ASC`,
+      [customerId],
+    ),
+    sql.query(`SELECT report_type, coverage_start::text AS coverage_start, covered_through::text AS covered_through FROM report_coverage`),
+    sql.query(`SELECT company_name, financial_year, amount_type, date_format, theme FROM workspace_settings WHERE id = 1`),
+    sql.query(
+      `SELECT bill_no, customer_id, bill_date::text AS bill_date, party_name, city_name
+         FROM invoices WHERE customer_id = $1 ORDER BY bill_date ASC, bill_no ASC`,
+      [customerId],
+    ),
+    sql.query(
+      `SELECT ii.id, ii.invoice_bill_no, ii.product_id, ii.import_batch_id,
+              ii.quantity::text AS quantity, ii.source_bill_no_a, ii.source_bill_no_c,
+              ii.source_ri, ii.source_row, ii.source_sheet, ii.source_bill_date::text AS source_bill_date
+         FROM invoice_items ii
+         JOIN invoices i ON i.bill_no = ii.invoice_bill_no
+        WHERE i.customer_id = $1`,
+      [customerId],
+    ),
+  ])
+
+  const custRow = customerRows[0] as { id: string; name: string; city: string; mobile_numbers: string[] | null } | undefined
+  if (!custRow) throw new Error("Customer was not found.")
+  const customer = mapCustomer(custRow)
+  const coverage: Record<TransactionReportType, string> = { invoice: "", items: "" }
+  const coverageStart: Partial<Record<TransactionReportType, string>> = {}
+  for (const row of coverageRows as Array<{ report_type: TransactionReportType; coverage_start: string | null; covered_through: string | null }>) {
+    coverage[row.report_type] = row.covered_through ?? ""
+    if (row.coverage_start) coverageStart[row.report_type] = row.coverage_start
+  }
+  const sRow = settingsRows[0] as {
+    company_name: string; financial_year: number; amount_type: Settings["amountType"];
+    date_format: Settings["dateFormat"]; theme: Settings["theme"]
+  } | undefined
+  const scopedState: DemoState = {
+    version: 2,
+    mode: "live",
+    coverageStart,
+    coverage,
+    customers: [customer],
+    categories: (categoryRows as Array<{ id: string; name: string }>).map(row => ({ id: row.id, name: row.name })),
+    products: (productRows as Array<{
+      id: string; name: string; normalized_name: string; category_id: string;
+      nature: PurchasingNature; unit: string | null; active: boolean
+    }>).map(row => ({
+      id: row.id, name: row.name, normalizedName: row.normalized_name, categoryId: row.category_id,
+      nature: row.nature, unit: row.unit, active: row.active,
+    })),
+    followUps: (eventRows as Parameters<typeof mapFollowUp>[0][]).map(mapFollowUp),
+    invoices: (invoiceRows as Record<string, unknown>[]).map(row => mapInvoice(row, false)),
+    invoiceItems: (itemRows as Record<string, unknown>[]).map(row => mapItem(row, false)),
+    imports: [],
+    readNotifications: [],
+    settings: sRow ? {
+      companyName: sRow.company_name, financialYear: Number(sRow.financial_year),
+      amountType: sRow.amount_type, dateFormat: sRow.date_format, theme: sRow.theme,
+    } : defaultSettings,
+  }
+  void isOwner
+
+  const account = customerOverview(scopedState, today)[0]
   if (!account) throw new Error("Customer was not found.")
   if (account.activity.last !== purchaseDate) {
     throw new Error("This customer has a newer purchase. Close and reopen the follow-up to refresh it.")
@@ -396,7 +769,7 @@ export async function saveFollowUpDb(
 
   let updatedMobiles: string[] | null = null
   if (mobileEdit) {
-    const current = account.customer.mobileNumbers ?? []
+    const current = customer.mobileNumbers ?? []
     if (JSON.stringify(current) !== JSON.stringify(mobileEdit.before)) {
       throw new Error("The mobile numbers changed. Close and reopen the editor to refresh them.")
     }
@@ -446,6 +819,16 @@ export async function saveFollowUpDb(
   ]
 
   await sql.transaction(statements)
+  const sync = await getSyncState(sql)
+  const newEvent: FollowUpEvent = {
+    ...data, id, taskId, createdAt, customerId, purchaseDate: account.activity.last, reasonIds,
+  }
+  return {
+    syncRevision: sync.revision,
+    customerId,
+    followUps: [...scopedState.followUps, newEvent],
+    customer: updatedMobiles !== null ? { ...customer, mobileNumbers: updatedMobiles } : undefined,
+  }
 }
 
 export async function saveProductDb(sql: Sql, productId: string, categoryId: string, nature: PurchasingNature) {
@@ -463,6 +846,8 @@ export async function saveProductDb(sql: Sql, productId: string, categoryId: str
     [productId, categoryId, nature],
   )
   await bumpSync(sql)
+  const sync = await getSyncState(sql)
+  return { syncRevision: sync.revision, productId, categoryId, nature }
 }
 
 export async function saveSettingsDb(sql: Sql, settings: Settings) {
@@ -479,14 +864,22 @@ export async function saveSettingsDb(sql: Sql, settings: Settings) {
     [settings.companyName, settings.financialYear, settings.amountType, settings.dateFormat, settings.theme],
   )
   await bumpSync(sql)
+  const sync = await getSyncState(sql)
+  return { syncRevision: sync.revision, settings }
 }
 
 export async function markNotificationsReadDb(sql: Sql, ids: string[]) {
   const unique = [...new Set(ids.filter(Boolean))]
-  if (!unique.length) return
-  const placeholders = unique.map((_, i) => `($${i + 1})`).join(",")
-  await sql.query(`INSERT INTO read_notifications (notification_id) VALUES ${placeholders} ON CONFLICT DO NOTHING`, unique)
-  await bumpSync(sql)
+  if (unique.length) {
+    const placeholders = unique.map((_, i) => `($${i + 1})`).join(",")
+    await sql.query(`INSERT INTO read_notifications (notification_id) VALUES ${placeholders} ON CONFLICT DO NOTHING`, unique)
+    await bumpSync(sql)
+  }
+  const [readRows, sync] = await Promise.all([
+    sql.query(`SELECT notification_id FROM read_notifications`),
+    getSyncState(sql),
+  ])
+  return { syncRevision: sync.revision, readNotifications: (readRows as Array<{ notification_id: string }>).map(r => r.notification_id) }
 }
 
 export function revisionOfState(id: string, syncRevision: string) {
