@@ -29,13 +29,14 @@ const settingsSchema = z.object({
   dateFormat: z.enum(["DD/MM/YYYY", "DD MMM YYYY", "YYYY-MM-DD"]),
   theme: z.enum(["light", "dark"]),
 })
+const loginIdField = z.string().trim().min(1, "Enter a login ID.").max(180, "Login ID is too long.").transform(v => v.toLowerCase())
 const setupSchema = z.object({
   name: z.string().trim().min(1, "Enter your name.").max(100),
-  email: z.string().trim().email("Enter a valid email address.").max(180).transform(v => v.toLowerCase()),
+  email: loginIdField,
   password: z.string().min(8, "Use at least 8 characters for the password.").max(200),
 })
 const loginSchema = z.object({
-  email: z.string().trim().email("Enter a valid email address.").transform(v => v.toLowerCase()),
+  email: loginIdField,
   password: z.string().min(1, "Enter your password.").max(200),
 })
 const createUserSchema = setupSchema.extend({
@@ -171,12 +172,15 @@ export async function handleNeonApi(
         return
       }
       const rows = await sql.query(
-        `SELECT id, name, email, role, active, password_hash FROM app_users WHERE lower(email) = $1 LIMIT 1`,
+        `SELECT id, name, email, role, active, password_hash
+           FROM app_users
+          WHERE lower(email) = $1 OR lower(name) = $1 OR lower(id) = $1
+          LIMIT 1`,
         [parsed.data.email],
       )
       const user = rows[0] as (SessionUser & { password_hash: string | null }) | undefined
       if (!user || !user.active || !verifyPassword(parsed.data.password, user.password_hash)) {
-        sendJson(request, response, 401, { error: "Invalid email or password." })
+        sendJson(request, response, 401, { error: "Invalid login ID or password." })
         return
       }
       const token = await createSession(sql, user.id, String(request.headers["user-agent"] ?? ""))

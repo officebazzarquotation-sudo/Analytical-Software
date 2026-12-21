@@ -48,8 +48,9 @@ export function AuthGate({ needsSetup, onAuthenticated }: {
         {needsSetup && <Field label="Full name">
           <input className="control" required maxLength={100} value={name} onChange={event => setName(event.target.value)} autoComplete="name" />
         </Field>}
-        <Field label="Email address">
-          <input className="control" type="email" required value={email} onChange={event => setEmail(event.target.value)} autoComplete="email" />
+        <Field label="Login ID">
+          <input className="control" type="text" required value={email} placeholder="Owner or Staff"
+            onChange={event => setEmail(event.target.value)} autoComplete="username" />
         </Field>
         <Field label="Password">
           <input className="control" type="password" required minLength={needsSetup ? 8 : 1} value={password}

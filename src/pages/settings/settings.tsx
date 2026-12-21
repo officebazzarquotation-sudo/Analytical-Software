@@ -139,8 +139,8 @@ export function SettingsPage() {
         <div className="form-columns settings-columns">
           <Field label="Name"><input className="control" required maxLength={100} value={newUser.name}
             onChange={e => setNewUser({ ...newUser, name: e.target.value })} /></Field>
-          <Field label="Email"><input className="control" type="email" required value={newUser.email}
-            onChange={e => setNewUser({ ...newUser, email: e.target.value })} /></Field>
+          <Field label="Login ID"><input className="control" type="text" required value={newUser.email}
+            placeholder="e.g. Divya or email" onChange={e => setNewUser({ ...newUser, email: e.target.value })} autoComplete="off" /></Field>
           <Field label="Temporary password"><input className="control" type="password" required minLength={8} value={newUser.password}
             onChange={e => setNewUser({ ...newUser, password: e.target.value })} autoComplete="new-password" /></Field>
           <Field label="Role"><Select value={newUser.role} onChange={e => setNewUser({ ...newUser, role: e.target.value as UserRole })}>
@@ -152,7 +152,7 @@ export function SettingsPage() {
       </form>
       {users.length > 0 && <div className="table-scroll" style={{ marginTop: 16 }}>
         <table className="data-table">
-          <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Action</th></tr></thead>
+          <thead><tr><th>Name</th><th>Login ID</th><th>Role</th><th>Status</th><th>Action</th></tr></thead>
           <tbody>{users.map(u => <tr key={u.id}>
             <td>{u.name}</td><td>{u.email}</td><td>{u.role === "owner" ? "Owner" : "Staff"}</td>
             <td>{u.active ? "Active" : "Disabled"}</td>
