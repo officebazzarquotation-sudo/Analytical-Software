@@ -157,7 +157,7 @@ export function FollowUpWorkspace({ row, entry = "record", onClose, onSaved }: {
   }
 
   return <Dialog open onOpenChange={open => { if (!open) requestClose() }}>
-    <DialogContent className="follow-up-drawer" showCloseButton={false}
+    <DialogContent className="follow-up-drawer" placement="right" showCloseButton={false}
       onOpenAutoFocus={event => { event.preventDefault(); (entry === "reasons" ? reasonButton.current : closeButton.current)?.focus() }}
       onCloseAutoFocus={event => event.preventDefault()}
       onEscapeKeyDown={event => { event.preventDefault(); if (discard) setDiscard(false); else requestClose() }}

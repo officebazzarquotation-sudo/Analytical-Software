@@ -666,7 +666,8 @@ textarea.control { height: auto; min-height: 84px; padding: 8px 10px; resize: ve
 .follow-up-contact .contact-method-label { display: inline-flex; vertical-align: middle; }
 .callback-flag { display: block; color: var(--foreground); font-weight: 650; font-size: 11px; }
 .follow-up-drawer[data-slot="dialog-content"] {
-  inset: 0 0 0 auto; transform: none; translate: none; width: min(100%, 710px); max-width: none; height: 100dvh; max-height: none;
+  --tw-translate-x: 0; --tw-translate-y: 0;
+  inset: 0 0 0 auto; translate: 0 0; transform: none; width: min(100%, 710px); max-width: none; height: 100dvh; max-height: none;
   display: grid; grid-template-rows: auto minmax(0, 1fr) auto; overflow: hidden; padding: 0; gap: 0; border-radius: 10px 0 0 10px;
   animation-name: follow-up-slide-in;
 }
