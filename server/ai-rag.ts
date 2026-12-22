@@ -21,9 +21,11 @@ export interface AiChatResult {
   elapsedMs: number
 }
 
-const MAX_TOOL_ROUNDS = 5
+const MAX_TOOL_ROUNDS = 4
 const MAX_SQL_ROWS = 60
 const MAX_TOOL_JSON_CHARS = 18_000
+const OVERALL_DEADLINE_MS = 45_000
+const GEMINI_TIMEOUT_MS = 22_000
 const DEFAULT_MODELS = [
   process.env.GEMINI_MODEL?.trim(),
   "gemini-3.8-flash",
@@ -577,8 +579,25 @@ type GeminiContent = {
   parts: GeminiPart[]
 }
 
-async function callGemini(apiKey: string, model: string, body: Record<string, unknown>) {
+function withModelGenerationConfig(model: string, base: Record<string, unknown>, disableThinkingConfig = false) {
+  const existing = (base.generationConfig as Record<string, unknown> | undefined) ?? {}
+  if (disableThinkingConfig || !/^gemini-3/i.test(model)) {
+    const clean = { ...existing }
+    delete clean.thinkingConfig
+    return { ...base, generationConfig: clean }
+  }
+  return {
+    ...base,
+    generationConfig: {
+      ...existing,
+      thinkingConfig: { thinkingLevel: "LOW" },
+    },
+  }
+}
+
+async function callGemini(apiKey: string, model: string, body: Record<string, unknown>, timeoutMs = GEMINI_TIMEOUT_MS) {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`
+  const t0 = Date.now()
   const res = await fetch(endpoint, {
     method: "POST",
     headers: {
@@ -586,7 +605,10 @@ async function callGemini(apiKey: string, model: string, body: Record<string, un
       "x-goog-api-key": apiKey,
     },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs),
   })
+  const elapsed = Date.now() - t0
+  console.log("[ai-rag] gemini", { model, status: res.status, ms: elapsed })
   if (!res.ok) {
     const errText = await res.text().catch(() => "")
     const status = res.status
@@ -605,17 +627,30 @@ async function callGeminiWithFallback(apiKey: string, initialModel: string, body
   let lastError: unknown
   for (const model of candidates) {
     try {
-      const json = await callGemini(apiKey, model, body)
-      return { model, json }
+      const json = await callGemini(apiKey, model, withModelGenerationConfig(model, body))
+      return { model, json, useThinkingConfig: /^gemini-3/i.test(model) }
     } catch (err) {
       lastError = err
       const status = (err as { status?: number }).status
+      // Retry same model once without thinkingConfig if it rejected the field with 400
+      if (status === 400 && /^gemini-3/i.test(model)) {
+        try {
+          const json = await callGemini(apiKey, model, withModelGenerationConfig(model, body, true))
+          return { model, json, useThinkingConfig: false }
+        } catch (retryErr) {
+          lastError = retryErr
+          const retryStatus = (retryErr as { status?: number }).status
+          if (retryStatus !== 404 && retryStatus !== 400) throw retryErr
+          continue
+        }
+      }
       if (status !== 404 && status !== 400) throw err
     }
   }
   // Auto-discover available flash model if static names returned 404
   const listRes = await fetch("https://generativelanguage.googleapis.com/v1beta/models", {
     headers: { "x-goog-api-key": apiKey },
+    signal: AbortSignal.timeout(10_000),
   })
   if (listRes.ok) {
     const data = await listRes.json() as { models?: Array<{ name?: string; supportedGenerationMethods?: string[] }> }
@@ -626,8 +661,9 @@ async function callGeminiWithFallback(apiKey: string, initialModel: string, body
       .sort()
       .reverse()
     if (discovered.length) {
-      const json = await callGemini(apiKey, discovered[0], body)
-      return { model: discovered[0], json }
+      const model = discovered[0]
+      const json = await callGemini(apiKey, model, withModelGenerationConfig(model, body, true))
+      return { model, json, useThinkingConfig: false }
     }
   }
   throw lastError ?? new Error("No available Gemini model found.")
@@ -643,6 +679,7 @@ export async function runOwnerAiChat(
   }
   const started = Date.now()
   const liveSnapshot = await buildLiveContextSnapshot(sql)
+  console.log("[ai-rag] snapshot", { ms: Date.now() - started })
   const sources: AiSourceCitation[] = [{ tool: "snapshot", label: "Live DB Snapshot" }]
 
   const systemInstruction = {
@@ -657,16 +694,18 @@ export async function runOwnerAiChat(
   }))
 
   let activeModel = DEFAULT_MODELS[0]
+  let useThinkingConfig = /^gemini-3/i.test(activeModel)
   let finalReply = ""
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+    if (Date.now() - started > OVERALL_DEADLINE_MS) break
     const payload = {
       systemInstruction,
       contents,
       tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
       generationConfig: {
         temperature: 0.2,
-        maxOutputTokens: 2048,
+        maxOutputTokens: 1536,
       },
     }
 
@@ -674,9 +713,16 @@ export async function runOwnerAiChat(
     if (round === 0) {
       const first = await callGeminiWithFallback(apiKey, activeModel, payload)
       activeModel = first.model
+      useThinkingConfig = first.useThinkingConfig
       responseJson = first.json
     } else {
-      responseJson = await callGemini(apiKey, activeModel, payload)
+      const remaining = Math.max(8_000, OVERALL_DEADLINE_MS - (Date.now() - started))
+      responseJson = await callGemini(
+        apiKey,
+        activeModel,
+        withModelGenerationConfig(activeModel, payload, !useThinkingConfig),
+        Math.min(GEMINI_TIMEOUT_MS, remaining),
+      )
     }
 
     const candidateContent = responseJson.candidates?.[0]?.content
@@ -694,18 +740,20 @@ export async function runOwnerAiChat(
       break
     }
 
-    // Preserve exact model content (including any thoughtSignature required by Gemini 2.5)
+    // Preserve exact model content (including any thoughtSignature required by Gemini 2.5/3)
     contents.push(candidateContent)
 
     const responseParts: GeminiPart[] = []
     for (const part of functionCalls) {
       const fc = part.functionCall!
       let result: unknown
+      const tTool = Date.now()
       try {
         result = await executeTool(sql, fc.name, fc.args ?? {}, sources)
       } catch (toolError) {
         result = { error: toolError instanceof Error ? toolError.message : "Tool execution failed." }
       }
+      console.log("[ai-rag] tool", { tool: fc.name, ms: Date.now() - tTool })
       let safePayload: unknown = result
       if (JSON.stringify(result).length > MAX_TOOL_JSON_CHARS) {
         safePayload = { note: "Result truncated for size.", preview: truncateToolPayload(result) }
@@ -723,11 +771,16 @@ export async function runOwnerAiChat(
 
   // If we hit MAX_TOOL_ROUNDS without final text, do one final synthesis call without tools
   if (!finalReply) {
-    const synthesis = await callGemini(apiKey, activeModel, {
-      systemInstruction,
-      contents,
-      generationConfig: { temperature: 0.2, maxOutputTokens: 2048 },
-    })
+    const synthesis = await callGemini(
+      apiKey,
+      activeModel,
+      withModelGenerationConfig(activeModel, {
+        systemInstruction,
+        contents,
+        generationConfig: { temperature: 0.2, maxOutputTokens: 1536 },
+      }, !useThinkingConfig),
+      15_000,
+    )
     finalReply = synthesis.candidates?.[0]?.content?.parts
       ?.filter(p => !p.thought && typeof p.text === "string")
       .map(p => p.text)

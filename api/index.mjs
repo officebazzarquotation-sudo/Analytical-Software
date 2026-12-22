@@ -21691,9 +21691,11 @@ async function confirmImportDeletionDb(sql, userId, id, revision) {
 }
 
 // server/ai-rag.ts
-var MAX_TOOL_ROUNDS = 5;
+var MAX_TOOL_ROUNDS = 4;
 var MAX_SQL_ROWS = 60;
 var MAX_TOOL_JSON_CHARS = 18e3;
+var OVERALL_DEADLINE_MS = 45e3;
+var GEMINI_TIMEOUT_MS = 22e3;
 var DEFAULT_MODELS = [
   process.env.GEMINI_MODEL?.trim(),
   "gemini-3.8-flash",
@@ -22195,16 +22197,35 @@ You have live read-only RAG access to the company's Neon PostgreSQL database via
 - Be concise, executive-friendly, and clear. Use compact Markdown tables for rankings/comparisons and bold key totals.
 - Explicitly mention date ranges / coverage limits when relevant (for example, note that verified \`invoice_items\` currently cover FY 2026\u201327 if querying older item details).
 `.trim();
-async function callGemini(apiKey, model, body) {
+function withModelGenerationConfig(model, base, disableThinkingConfig = false) {
+  const existing = base.generationConfig ?? {};
+  if (disableThinkingConfig || !/^gemini-3/i.test(model)) {
+    const clean = { ...existing };
+    delete clean.thinkingConfig;
+    return { ...base, generationConfig: clean };
+  }
+  return {
+    ...base,
+    generationConfig: {
+      ...existing,
+      thinkingConfig: { thinkingLevel: "LOW" }
+    }
+  };
+}
+async function callGemini(apiKey, model, body, timeoutMs = GEMINI_TIMEOUT_MS) {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const t0 = Date.now();
   const res = await fetch(endpoint, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       "x-goog-api-key": apiKey
     },
-    body: JSON.stringify(body)
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs)
   });
+  const elapsed = Date.now() - t0;
+  console.log("[ai-rag] gemini", { model, status: res.status, ms: elapsed });
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
     const status = res.status;
@@ -22220,23 +22241,36 @@ async function callGeminiWithFallback(apiKey, initialModel, body) {
   let lastError;
   for (const model of candidates) {
     try {
-      const json2 = await callGemini(apiKey, model, body);
-      return { model, json: json2 };
+      const json2 = await callGemini(apiKey, model, withModelGenerationConfig(model, body));
+      return { model, json: json2, useThinkingConfig: /^gemini-3/i.test(model) };
     } catch (err) {
       lastError = err;
       const status = err.status;
+      if (status === 400 && /^gemini-3/i.test(model)) {
+        try {
+          const json2 = await callGemini(apiKey, model, withModelGenerationConfig(model, body, true));
+          return { model, json: json2, useThinkingConfig: false };
+        } catch (retryErr) {
+          lastError = retryErr;
+          const retryStatus = retryErr.status;
+          if (retryStatus !== 404 && retryStatus !== 400) throw retryErr;
+          continue;
+        }
+      }
       if (status !== 404 && status !== 400) throw err;
     }
   }
   const listRes = await fetch("https://generativelanguage.googleapis.com/v1beta/models", {
-    headers: { "x-goog-api-key": apiKey }
+    headers: { "x-goog-api-key": apiKey },
+    signal: AbortSignal.timeout(1e4)
   });
   if (listRes.ok) {
     const data = await listRes.json();
     const discovered = (data.models ?? []).filter((m) => m.name && m.supportedGenerationMethods?.includes("generateContent") && /flash/i.test(m.name) && !/lite|preview|image|audio|tts/i.test(m.name)).map((m) => m.name.replace(/^models\//, "")).filter((m) => !candidates.includes(m)).sort().reverse();
     if (discovered.length) {
-      const json2 = await callGemini(apiKey, discovered[0], body);
-      return { model: discovered[0], json: json2 };
+      const model = discovered[0];
+      const json2 = await callGemini(apiKey, model, withModelGenerationConfig(model, body, true));
+      return { model, json: json2, useThinkingConfig: false };
     }
   }
   throw lastError ?? new Error("No available Gemini model found.");
@@ -22247,6 +22281,7 @@ async function runOwnerAiChat(sql, apiKey, messages) {
   }
   const started = Date.now();
   const liveSnapshot = await buildLiveContextSnapshot(sql);
+  console.log("[ai-rag] snapshot", { ms: Date.now() - started });
   const sources = [{ tool: "snapshot", label: "Live DB Snapshot" }];
   const systemInstruction = {
     parts: [{
@@ -22263,24 +22298,33 @@ ${liveSnapshot}
     parts: [{ text: m.content }]
   }));
   let activeModel = DEFAULT_MODELS[0];
+  let useThinkingConfig = /^gemini-3/i.test(activeModel);
   let finalReply = "";
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+    if (Date.now() - started > OVERALL_DEADLINE_MS) break;
     const payload = {
       systemInstruction,
       contents,
       tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
       generationConfig: {
         temperature: 0.2,
-        maxOutputTokens: 2048
+        maxOutputTokens: 1536
       }
     };
     let responseJson;
     if (round === 0) {
       const first = await callGeminiWithFallback(apiKey, activeModel, payload);
       activeModel = first.model;
+      useThinkingConfig = first.useThinkingConfig;
       responseJson = first.json;
     } else {
-      responseJson = await callGemini(apiKey, activeModel, payload);
+      const remaining = Math.max(8e3, OVERALL_DEADLINE_MS - (Date.now() - started));
+      responseJson = await callGemini(
+        apiKey,
+        activeModel,
+        withModelGenerationConfig(activeModel, payload, !useThinkingConfig),
+        Math.min(GEMINI_TIMEOUT_MS, remaining)
+      );
     }
     const candidateContent = responseJson.candidates?.[0]?.content;
     if (!candidateContent?.parts?.length) {
@@ -22296,11 +22340,13 @@ ${liveSnapshot}
     for (const part of functionCalls) {
       const fc = part.functionCall;
       let result;
+      const tTool = Date.now();
       try {
         result = await executeTool(sql, fc.name, fc.args ?? {}, sources);
       } catch (toolError) {
         result = { error: toolError instanceof Error ? toolError.message : "Tool execution failed." };
       }
+      console.log("[ai-rag] tool", { tool: fc.name, ms: Date.now() - tTool });
       let safePayload = result;
       if (JSON.stringify(result).length > MAX_TOOL_JSON_CHARS) {
         safePayload = { note: "Result truncated for size.", preview: truncateToolPayload(result) };
@@ -22315,11 +22361,16 @@ ${liveSnapshot}
     contents.push({ role: "user", parts: responseParts });
   }
   if (!finalReply) {
-    const synthesis = await callGemini(apiKey, activeModel, {
-      systemInstruction,
-      contents,
-      generationConfig: { temperature: 0.2, maxOutputTokens: 2048 }
-    });
+    const synthesis = await callGemini(
+      apiKey,
+      activeModel,
+      withModelGenerationConfig(activeModel, {
+        systemInstruction,
+        contents,
+        generationConfig: { temperature: 0.2, maxOutputTokens: 1536 }
+      }, !useThinkingConfig),
+      15e3
+    );
     finalReply = synthesis.candidates?.[0]?.content?.parts?.filter((p) => !p.thought && typeof p.text === "string").map((p) => p.text).join("").trim() || "I queried the database but could not generate a complete answer. Please try rephrasing your question.";
   }
   const dedupedSources = [];
