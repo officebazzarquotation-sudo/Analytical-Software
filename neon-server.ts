@@ -232,7 +232,7 @@ async function checkRealtime(env: ReturnType<typeof neonEnv>): Promise<ServiceCh
 
 function attach(server: { middlewares: Connect.Server }) {
   server.middlewares.use("/__ob/api", (request, response) => {
-    if (process.env.OB_DEMO_ONLY === "1") {
+    if (process.env.OB_DEMO_ONLY === "1" || process.env.OB_WORKSPACE_FILE) {
       send(response, 200, { mode: "demo" })
       return
     }
