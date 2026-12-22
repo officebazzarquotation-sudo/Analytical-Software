@@ -20,6 +20,7 @@ import {
   markNotificationsReadDb, previewImportDeletionDb,
   saveCustomerMobilesDb, saveFollowUpDb, saveProductDb, saveSettingsDb,
 } from "./neon-db"
+import { runOwnerAiChat } from "./ai-rag"
 
 const textList = z.array(z.string())
 const mobileEdit = z.object({ before: textList, after: textList })
@@ -48,6 +49,12 @@ const updateUserSchema = z.object({
   role: z.enum(["owner", "staff"]).optional(),
   password: z.string().min(8, "Use at least 8 characters for the password.").max(200).optional(),
 })
+const aiChatSchema = z.object({
+  messages: z.array(z.object({
+    role: z.enum(["user", "assistant"]),
+    content: z.string().trim().min(1, "Enter a message.").max(2000, "Message is too long."),
+  })).min(1, "Enter a message.").max(20, "Conversation history is too long."),
+})
 
 type OpenWorkbook = {
   userId: string
@@ -61,6 +68,7 @@ const openWorkbooks = new Map<string, OpenWorkbook>()
 
 export interface NeonApiOptions {
   databaseUrl: string
+  geminiApiKey?: string
   readWorkbook?: (base64: string) => Promise<WorkbookSheet[]>
 }
 
@@ -208,6 +216,24 @@ export async function handleNeonApi(
 
     if (method === "GET" && path === "/sync") {
       sendJson(request, response, 200, await getSyncState(sql))
+      return
+    }
+
+    // Owner-only AI Database RAG assistant
+    if (method === "POST" && path === "/ai/chat") {
+      if (!requireOwner(user, response, request)) return
+      const parsed = aiChatSchema.safeParse(await readBody(request))
+      if (!parsed.success) {
+        sendJson(request, response, 400, { error: parsed.error.issues[0].message })
+        return
+      }
+      const apiKey = (options.geminiApiKey ?? process.env.GEMINI_API_KEY ?? "").trim()
+      if (!apiKey) {
+        sendJson(request, response, 503, { error: "GEMINI_API_KEY is not configured on the server." })
+        return
+      }
+      const result = await runOwnerAiChat(sql, apiKey, parsed.data.messages)
+      sendJson(request, response, 200, result)
       return
     }
 

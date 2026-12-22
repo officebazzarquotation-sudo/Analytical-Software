@@ -1,0 +1,384 @@
+import { useEffect, useRef, useState } from "react"
+import {
+  Check, Copy, Database, Maximize2, Minimize2, RotateCcw, Send, Sparkles, X,
+} from "lucide-react"
+
+interface SourceCitation {
+  tool: string
+  label: string
+  rowCount?: number
+}
+
+interface ChatMessage {
+  id: string
+  role: "user" | "assistant"
+  content: string
+  sources?: SourceCitation[]
+  elapsedMs?: number
+  model?: string
+}
+
+const STARTER_PROMPTS = [
+  "Give me a sales summary by financial year",
+  "Top 10 customers in FY 2026–27",
+  "Which top customers are missing mobile numbers?",
+  "Top 10 selling products by value",
+]
+
+function renderInline(text: string): React.ReactNode[] {
+  const nodes: React.ReactNode[] = []
+  const pattern = /(\*\*[^*]+\*\*|`[^`]+`)/g
+  let last = 0
+  let match: RegExpExecArray | null
+  let idx = 0
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > last) nodes.push(text.slice(last, match.index))
+    const token = match[0]
+    if (token.startsWith("**")) {
+      nodes.push(<strong key={idx++}>{token.slice(2, -2)}</strong>)
+    } else if (token.startsWith("`")) {
+      nodes.push(<code key={idx++} className="ai-inline-code">{token.slice(1, -1)}</code>)
+    }
+    last = match.index + token.length
+  }
+  if (last < text.length) nodes.push(text.slice(last))
+  return nodes
+}
+
+function splitTableRow(line: string): string[] {
+  return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(cell => cell.trim())
+}
+
+function isSeparatorRow(line: string): boolean {
+  return /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(line)
+}
+
+function MarkdownText({ text }: { text: string }) {
+  const lines = text.replace(/\r\n/g, "\n").split("\n")
+  const blocks: React.ReactNode[] = []
+  let i = 0
+  let key = 0
+
+  while (i < lines.length) {
+    const line = lines[i]
+    if (!line.trim()) { i++; continue }
+
+    // Markdown table
+    if (line.includes("|") && i + 1 < lines.length && isSeparatorRow(lines[i + 1])) {
+      const headers = splitTableRow(line)
+      i += 2
+      const bodyRows: string[][] = []
+      while (i < lines.length && lines[i].includes("|") && lines[i].trim()) {
+        bodyRows.push(splitTableRow(lines[i]))
+        i++
+      }
+      blocks.push(
+        <div key={key++} className="ai-table-wrap">
+          <table className="ai-table">
+            <thead>
+              <tr>{headers.map((h, ci) => <th key={ci}>{renderInline(h)}</th>)}</tr>
+            </thead>
+            <tbody>
+              {bodyRows.map((row, ri) => (
+                <tr key={ri}>{headers.map((_, ci) => <td key={ci}>{renderInline(row[ci] ?? "")}</td>)}</tr>
+              ))}
+            </tbody>
+          </table>
+        </div>,
+      )
+      continue
+    }
+
+    // Heading
+    const heading = line.match(/^#{1,3}\s+(.+)$/)
+    if (heading) {
+      blocks.push(<h4 key={key++} className="ai-heading">{renderInline(heading[1])}</h4>)
+      i++
+      continue
+    }
+
+    // Unordered list
+    if (/^\s*[-*•]\s+/.test(line)) {
+      const items: string[] = []
+      while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*[-*•]\s+/, ""))
+        i++
+      }
+      blocks.push(
+        <ul key={key++} className="ai-list">
+          {items.map((item, li) => <li key={li}>{renderInline(item)}</li>)}
+        </ul>,
+      )
+      continue
+    }
+
+    // Ordered list
+    if (/^\s*\d+[.)]\s+/.test(line)) {
+      const items: string[] = []
+      while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*\d+[.)]\s+/, ""))
+        i++
+      }
+      blocks.push(
+        <ol key={key++} className="ai-list ai-list-ordered">
+          {items.map((item, li) => <li key={li}>{renderInline(item)}</li>)}
+        </ol>,
+      )
+      continue
+    }
+
+    // Paragraph (gather consecutive plain lines)
+    const para: string[] = [line]
+    i++
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !/^\s*[-*•]\s+/.test(lines[i]) &&
+      !/^\s*\d+[.)]\s+/.test(lines[i]) &&
+      !/^#{1,3}\s+/.test(lines[i]) &&
+      !(lines[i].includes("|") && i + 1 < lines.length && isSeparatorRow(lines[i + 1]))
+    ) {
+      para.push(lines[i])
+      i++
+    }
+    blocks.push(<p key={key++} className="ai-para">{renderInline(para.join(" "))}</p>)
+  }
+
+  return <div className="ai-markdown">{blocks}</div>
+}
+
+export function OwnerAiChat() {
+  const [open, setOpen] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [input, setInput] = useState("")
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState("")
+  const [copiedId, setCopiedId] = useState<string | null>(null)
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const inputRef = useRef<HTMLTextAreaElement | null>(null)
+
+  useEffect(() => {
+    if (open) {
+      requestAnimationFrame(() => inputRef.current?.focus())
+    }
+  }, [open])
+
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+    }
+  }, [messages, loading, open])
+
+  async function sendMessage(rawText?: string) {
+    const text = (rawText ?? input).trim()
+    if (!text || loading) return
+    setError("")
+    const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: "user", content: text }
+    const nextHistory = [...messages, userMsg]
+    setMessages(nextHistory)
+    setInput("")
+    setLoading(true)
+
+    try {
+      const response = await fetch("/__ob/api/ai/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          messages: nextHistory.slice(-16).map(m => ({ role: m.role, content: m.content })),
+        }),
+      })
+      const payload = await response.json().catch(() => ({})) as {
+        reply?: string
+        sources?: SourceCitation[]
+        elapsedMs?: number
+        model?: string
+        error?: string
+      }
+      if (!response.ok || !payload.reply) {
+        throw new Error(payload.error || "Unable to get a response from the AI assistant.")
+      }
+      setMessages(prev => [
+        ...prev,
+        {
+          id: `a-${Date.now()}`,
+          role: "assistant",
+          content: payload.reply!,
+          sources: payload.sources,
+          elapsedMs: payload.elapsedMs,
+          model: payload.model,
+        },
+      ])
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "AI assistant request failed.")
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  function copyReply(id: string, text: string) {
+    void navigator.clipboard?.writeText(text)
+    setCopiedId(id)
+    window.setTimeout(() => setCopiedId(current => (current === id ? null : current)), 1800)
+  }
+
+  return <>
+    {open && (
+      <section
+        className={"ai-chat-panel" + (expanded ? " ai-chat-expanded" : "")}
+        role="dialog"
+        aria-label="OB AI Database Assistant"
+        onKeyDown={e => { if (e.key === "Escape") setOpen(false) }}
+      >
+        <header className="ai-chat-header">
+          <div className="ai-chat-title">
+            <span className="ai-chat-avatar"><Sparkles size={16} /></span>
+            <div>
+              <strong>OB AI Assistant</strong>
+              <small><Database size={11} /> Owner-only · Live Neon RAG</small>
+            </div>
+          </div>
+          <div className="ai-chat-actions">
+            {messages.length > 0 && (
+              <button
+                type="button"
+                className="ai-icon-btn"
+                title="Clear conversation"
+                aria-label="Clear conversation"
+                onClick={() => { setMessages([]); setError("") }}
+              >
+                <RotateCcw size={15} />
+              </button>
+            )}
+            <button
+              type="button"
+              className="ai-icon-btn"
+              title={expanded ? "Compact view" : "Expand view"}
+              aria-label={expanded ? "Compact view" : "Expand view"}
+              onClick={() => setExpanded(v => !v)}
+            >
+              {expanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+            </button>
+            <button
+              type="button"
+              className="ai-icon-btn"
+              title="Close assistant"
+              aria-label="Close assistant"
+              onClick={() => setOpen(false)}
+            >
+              <X size={16} />
+            </button>
+          </div>
+        </header>
+
+        <div className="ai-chat-body" ref={scrollRef}>
+          {messages.length === 0 && (
+            <div className="ai-welcome">
+              <div className="ai-welcome-icon"><Sparkles size={22} /></div>
+              <h3>Ask your database anything</h3>
+              <p>Live read-only queries across customers, invoices, items, purchase cycles, and follow-ups.</p>
+              <div className="ai-chips">
+                {STARTER_PROMPTS.map(prompt => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    className="ai-chip"
+                    onClick={() => void sendMessage(prompt)}
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {messages.map(msg => (
+            <div key={msg.id} className={"ai-msg ai-msg-" + msg.role}>
+              <div className="ai-bubble">
+                {msg.role === "assistant"
+                  ? <MarkdownText text={msg.content} />
+                  : <p className="ai-para">{msg.content}</p>}
+              </div>
+              {msg.role === "assistant" && (
+                <div className="ai-meta">
+                  <div className="ai-sources">
+                    {msg.sources?.slice(0, 4).map((s, si) => (
+                      <span key={si} className="ai-source-badge" title={s.tool}>
+                        <Database size={10} />
+                        {s.label}{typeof s.rowCount === "number" ? ` · ${s.rowCount}` : ""}
+                      </span>
+                    ))}
+                  </div>
+                  <div className="ai-meta-right">
+                    {typeof msg.elapsedMs === "number" && (
+                      <span className="ai-time">{(msg.elapsedMs / 1000).toFixed(1)}s</span>
+                    )}
+                    <button
+                      type="button"
+                      className="ai-copy-btn"
+                      aria-label="Copy answer"
+                      onClick={() => copyReply(msg.id, msg.content)}
+                    >
+                      {copiedId === msg.id ? <Check size={12} /> : <Copy size={12} />}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ))}
+
+          {loading && (
+            <div className="ai-msg ai-msg-assistant">
+              <div className="ai-bubble ai-thinking">
+                <span className="ai-dot" /><span className="ai-dot" /><span className="ai-dot" />
+                <span>Querying Neon database…</span>
+              </div>
+            </div>
+          )}
+
+          {error && <div className="ai-error" role="alert">{error}</div>}
+        </div>
+
+        <form
+          className="ai-chat-input-bar"
+          onSubmit={e => { e.preventDefault(); void sendMessage() }}
+        >
+          <textarea
+            ref={inputRef}
+            className="ai-input"
+            rows={1}
+            placeholder="Ask about sales, customers, products, follow-ups…"
+            value={input}
+            disabled={loading}
+            onChange={e => setInput(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault()
+                void sendMessage()
+              }
+            }}
+          />
+          <button
+            type="submit"
+            className="ai-send-btn"
+            disabled={loading || !input.trim()}
+            aria-label="Send message"
+          >
+            <Send size={16} />
+          </button>
+        </form>
+      </section>
+    )}
+
+    <button
+      type="button"
+      className={"ai-fab" + (open ? " ai-fab-open" : "")}
+      aria-label={open ? "Close AI Database Assistant" : "Open AI Database Assistant"}
+      aria-expanded={open}
+      title="AI Database Assistant (Owner only)"
+      onClick={() => setOpen(v => !v)}
+    >
+      {open ? <X size={24} /> : <Sparkles size={24} />}
+    </button>
+  </>
+}

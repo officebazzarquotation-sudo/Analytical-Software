@@ -10,5 +10,6 @@ export default async function handler(request: IncomingMessage, response: Server
     : parsed.pathname.replace(/^\/(?:__ob\/)?api(?:\/index)?(?=\/|$)/, "") || "/"
   await handleNeonApi(request, response, path, {
     databaseUrl: process.env.DATABASE_URL ?? "",
+    geminiApiKey: process.env.GEMINI_API_KEY ?? "",
   })
 }

@@ -5,6 +5,7 @@ import { messageOf, useDemo } from "@/app/demo-provider"
 import { notifications } from "@/services/selectors"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { OwnerAiChat } from "@/components/ai/owner-ai-chat"
 
 const modules = [
   { to: "/", name: "Dashboard", icon: LayoutDashboard },
@@ -146,5 +147,6 @@ export function Shell() {
         <Suspense fallback={<p className="empty" role="status">Loading {current.toLowerCase()}…</p>}><Outlet /></Suspense>
       </main>
     </div>
+    {authMode === "neon" && authUser?.role === "owner" && <OwnerAiChat />}
   </div>
 }
