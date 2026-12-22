@@ -8,7 +8,8 @@
     "test": "vitest run",
     "test:e2e": "playwright test",
     "typecheck": "tsc --noEmit",
-    "build": "npm run typecheck && vite build",
+    "build:api": "node scripts/build-api.mjs",
+    "build": "npm run typecheck && npm run build:api && vite build",
     "preview": "vite preview"
   },
   "dependencies": {
