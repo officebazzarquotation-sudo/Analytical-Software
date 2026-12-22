@@ -25,12 +25,12 @@ const MAX_TOOL_ROUNDS = 4
 const MAX_SQL_ROWS = 60
 const MAX_TOOL_JSON_CHARS = 18_000
 const OVERALL_DEADLINE_MS = 45_000
-const GEMINI_TIMEOUT_MS = 22_000
+const GEMINI_TIMEOUT_MS = 18_000
 const DEFAULT_MODELS = [
   process.env.GEMINI_MODEL?.trim(),
+  "gemini-3.5-flash-lite",
   "gemini-3.8-flash",
-  "gemini-3.0-flash",
-  "gemini-2.5-flash",
+  "gemini-3.5-flash",
 ].filter((m): m is string => Boolean(m))
 
 const FORBIDDEN_SQL_PATTERN = /\b(insert|update|delete|drop|alter|truncate|create|grant|revoke|copy|call|do|execute|prepare|deallocate|vacuum|analyze|reindex|cluster|lock|listen|notify|unlisten|discard|set|reset|show|comment|rename|merge|replace|pg_sleep|pg_read_file|pg_read_binary_file|pg_ls_dir|pg_terminate_backend|pg_cancel_backend|dblink|lo_import|lo_export|lo_unlink|txid_current)\b/i
@@ -581,7 +581,8 @@ type GeminiContent = {
 
 function withModelGenerationConfig(model: string, base: Record<string, unknown>, disableThinkingConfig = false) {
   const existing = (base.generationConfig as Record<string, unknown> | undefined) ?? {}
-  if (disableThinkingConfig || !/^gemini-3/i.test(model)) {
+  // gemini-3.5-flash-lite defaults to minimal thinking; gemini-3.8-flash uses LOW for speed
+  if (disableThinkingConfig || !/^gemini-3/i.test(model) || /flash-lite/i.test(model)) {
     const clean = { ...existing }
     delete clean.thinkingConfig
     return { ...base, generationConfig: clean }
@@ -595,18 +596,33 @@ function withModelGenerationConfig(model: string, base: Record<string, unknown>,
   }
 }
 
+function isRetryableGeminiError(err: unknown): boolean {
+  const name = (err as { name?: string })?.name
+  if (name === "TimeoutError" || name === "AbortError") return true
+  const status = (err as { status?: number })?.status
+  return status === 404 || status === 400 || status === 429 || status === 500 || status === 502 || status === 503 || status === 504
+}
+
 async function callGemini(apiKey: string, model: string, body: Record<string, unknown>, timeoutMs = GEMINI_TIMEOUT_MS) {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`
   const t0 = Date.now()
-  const res = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-goog-api-key": apiKey,
-    },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(timeoutMs),
-  })
+  let res: Response
+  try {
+    res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+  } catch (fetchErr) {
+    console.log("[ai-rag] gemini-error", { model, name: (fetchErr as { name?: string })?.name, ms: Date.now() - t0 })
+    const err = new Error(`AI service timed out on ${model}.`)
+    err.name = (fetchErr as { name?: string })?.name || "FetchError"
+    throw err
+  }
   const elapsed = Date.now() - t0
   console.log("[ai-rag] gemini", { model, status: res.status, ms: elapsed })
   if (!res.ok) {
@@ -628,34 +644,33 @@ async function callGeminiWithFallback(apiKey: string, initialModel: string, body
   for (const model of candidates) {
     try {
       const json = await callGemini(apiKey, model, withModelGenerationConfig(model, body))
-      return { model, json, useThinkingConfig: /^gemini-3/i.test(model) }
+      return { model, json, useThinkingConfig: /^gemini-3/i.test(model) && !/flash-lite/i.test(model) }
     } catch (err) {
       lastError = err
       const status = (err as { status?: number }).status
       // Retry same model once without thinkingConfig if it rejected the field with 400
-      if (status === 400 && /^gemini-3/i.test(model)) {
+      if (status === 400 && /^gemini-3/i.test(model) && !/flash-lite/i.test(model)) {
         try {
           const json = await callGemini(apiKey, model, withModelGenerationConfig(model, body, true))
           return { model, json, useThinkingConfig: false }
         } catch (retryErr) {
           lastError = retryErr
-          const retryStatus = (retryErr as { status?: number }).status
-          if (retryStatus !== 404 && retryStatus !== 400) throw retryErr
+          if (!isRetryableGeminiError(retryErr)) throw retryErr
           continue
         }
       }
-      if (status !== 404 && status !== 400) throw err
+      if (!isRetryableGeminiError(err)) throw err
     }
   }
-  // Auto-discover available flash model if static names returned 404
+  // Auto-discover available flash model if static names failed
   const listRes = await fetch("https://generativelanguage.googleapis.com/v1beta/models", {
     headers: { "x-goog-api-key": apiKey },
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(8_000),
   })
   if (listRes.ok) {
     const data = await listRes.json() as { models?: Array<{ name?: string; supportedGenerationMethods?: string[] }> }
     const discovered = (data.models ?? [])
-      .filter(m => m.name && m.supportedGenerationMethods?.includes("generateContent") && /flash/i.test(m.name) && !/lite|preview|image|audio|tts/i.test(m.name))
+      .filter(m => m.name && m.supportedGenerationMethods?.includes("generateContent") && /flash/i.test(m.name) && !/preview|image|audio|tts/i.test(m.name))
       .map(m => m.name!.replace(/^models\//, ""))
       .filter(m => !candidates.includes(m))
       .sort()

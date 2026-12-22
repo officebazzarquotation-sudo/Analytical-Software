@@ -455,12 +455,13 @@ export async function handleNeonApi(
 
     sendJson(request, response, 404, { error: "Unknown API endpoint." })
   } catch (error) {
-    const code = (error as { code?: string })?.code
+    const code = (error as { code?: string | number })?.code
+    const isPgCode = typeof code === "string" && /^[0-9A-Z]{5}$/.test(code)
     const message = error instanceof z.ZodError
       ? error.issues[0]?.message ?? "The request contains invalid fields."
       : code === "23505"
         ? "An account or record with that unique value already exists."
-        : error instanceof Error && !code
+        : error instanceof Error && !isPgCode
           ? error.message
           : "Database operation failed."
     sendJson(request, response, 400, { error: message })

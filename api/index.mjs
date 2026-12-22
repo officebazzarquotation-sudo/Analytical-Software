@@ -21695,12 +21695,12 @@ var MAX_TOOL_ROUNDS = 4;
 var MAX_SQL_ROWS = 60;
 var MAX_TOOL_JSON_CHARS = 18e3;
 var OVERALL_DEADLINE_MS = 45e3;
-var GEMINI_TIMEOUT_MS = 22e3;
+var GEMINI_TIMEOUT_MS = 18e3;
 var DEFAULT_MODELS = [
   process.env.GEMINI_MODEL?.trim(),
+  "gemini-3.5-flash-lite",
   "gemini-3.8-flash",
-  "gemini-3.0-flash",
-  "gemini-2.5-flash"
+  "gemini-3.5-flash"
 ].filter((m) => Boolean(m));
 var FORBIDDEN_SQL_PATTERN = /\b(insert|update|delete|drop|alter|truncate|create|grant|revoke|copy|call|do|execute|prepare|deallocate|vacuum|analyze|reindex|cluster|lock|listen|notify|unlisten|discard|set|reset|show|comment|rename|merge|replace|pg_sleep|pg_read_file|pg_read_binary_file|pg_ls_dir|pg_terminate_backend|pg_cancel_backend|dblink|lo_import|lo_export|lo_unlink|txid_current)\b/i;
 var FORBIDDEN_TABLES_PATTERN = /\b(app_users|user_sessions|password_hash|token_hash|pg_catalog|information_schema|pg_shadow|pg_authid|pg_roles|pg_user|pg_stat_activity)\b/i;
@@ -22199,7 +22199,7 @@ You have live read-only RAG access to the company's Neon PostgreSQL database via
 `.trim();
 function withModelGenerationConfig(model, base, disableThinkingConfig = false) {
   const existing = base.generationConfig ?? {};
-  if (disableThinkingConfig || !/^gemini-3/i.test(model)) {
+  if (disableThinkingConfig || !/^gemini-3/i.test(model) || /flash-lite/i.test(model)) {
     const clean = { ...existing };
     delete clean.thinkingConfig;
     return { ...base, generationConfig: clean };
@@ -22212,18 +22212,32 @@ function withModelGenerationConfig(model, base, disableThinkingConfig = false) {
     }
   };
 }
+function isRetryableGeminiError(err) {
+  const name = err?.name;
+  if (name === "TimeoutError" || name === "AbortError") return true;
+  const status = err?.status;
+  return status === 404 || status === 400 || status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+}
 async function callGemini(apiKey, model, body, timeoutMs = GEMINI_TIMEOUT_MS) {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   const t0 = Date.now();
-  const res = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-goog-api-key": apiKey
-    },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(timeoutMs)
-  });
+  let res;
+  try {
+    res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+  } catch (fetchErr) {
+    console.log("[ai-rag] gemini-error", { model, name: fetchErr?.name, ms: Date.now() - t0 });
+    const err = new Error(`AI service timed out on ${model}.`);
+    err.name = fetchErr?.name || "FetchError";
+    throw err;
+  }
   const elapsed = Date.now() - t0;
   console.log("[ai-rag] gemini", { model, status: res.status, ms: elapsed });
   if (!res.ok) {
@@ -22242,31 +22256,30 @@ async function callGeminiWithFallback(apiKey, initialModel, body) {
   for (const model of candidates) {
     try {
       const json2 = await callGemini(apiKey, model, withModelGenerationConfig(model, body));
-      return { model, json: json2, useThinkingConfig: /^gemini-3/i.test(model) };
+      return { model, json: json2, useThinkingConfig: /^gemini-3/i.test(model) && !/flash-lite/i.test(model) };
     } catch (err) {
       lastError = err;
       const status = err.status;
-      if (status === 400 && /^gemini-3/i.test(model)) {
+      if (status === 400 && /^gemini-3/i.test(model) && !/flash-lite/i.test(model)) {
         try {
           const json2 = await callGemini(apiKey, model, withModelGenerationConfig(model, body, true));
           return { model, json: json2, useThinkingConfig: false };
         } catch (retryErr) {
           lastError = retryErr;
-          const retryStatus = retryErr.status;
-          if (retryStatus !== 404 && retryStatus !== 400) throw retryErr;
+          if (!isRetryableGeminiError(retryErr)) throw retryErr;
           continue;
         }
       }
-      if (status !== 404 && status !== 400) throw err;
+      if (!isRetryableGeminiError(err)) throw err;
     }
   }
   const listRes = await fetch("https://generativelanguage.googleapis.com/v1beta/models", {
     headers: { "x-goog-api-key": apiKey },
-    signal: AbortSignal.timeout(1e4)
+    signal: AbortSignal.timeout(8e3)
   });
   if (listRes.ok) {
     const data = await listRes.json();
-    const discovered = (data.models ?? []).filter((m) => m.name && m.supportedGenerationMethods?.includes("generateContent") && /flash/i.test(m.name) && !/lite|preview|image|audio|tts/i.test(m.name)).map((m) => m.name.replace(/^models\//, "")).filter((m) => !candidates.includes(m)).sort().reverse();
+    const discovered = (data.models ?? []).filter((m) => m.name && m.supportedGenerationMethods?.includes("generateContent") && /flash/i.test(m.name) && !/preview|image|audio|tts/i.test(m.name)).map((m) => m.name.replace(/^models\//, "")).filter((m) => !candidates.includes(m)).sort().reverse();
     if (discovered.length) {
       const model = discovered[0];
       const json2 = await callGemini(apiKey, model, withModelGenerationConfig(model, body, true));
@@ -22785,7 +22798,8 @@ async function handleNeonApi(request, response, rawPath, options) {
     sendJson(request, response, 404, { error: "Unknown API endpoint." });
   } catch (error62) {
     const code = error62?.code;
-    const message = error62 instanceof external_exports.ZodError ? error62.issues[0]?.message ?? "The request contains invalid fields." : code === "23505" ? "An account or record with that unique value already exists." : error62 instanceof Error && !code ? error62.message : "Database operation failed.";
+    const isPgCode = typeof code === "string" && /^[0-9A-Z]{5}$/.test(code);
+    const message = error62 instanceof external_exports.ZodError ? error62.issues[0]?.message ?? "The request contains invalid fields." : code === "23505" ? "An account or record with that unique value already exists." : error62 instanceof Error && !isPgCode ? error62.message : "Database operation failed.";
     sendJson(request, response, 400, { error: message });
   }
 }
