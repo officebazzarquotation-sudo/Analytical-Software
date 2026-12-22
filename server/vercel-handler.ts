@@ -11,5 +11,6 @@ export default async function handler(request: IncomingMessage, response: Server
   await handleNeonApi(request, response, path, {
     databaseUrl: process.env.DATABASE_URL ?? "",
     geminiApiKey: process.env.GEMINI_API_KEY ?? "",
+    geminiStaffApiKey: process.env.GEMINI_API_KEY_2 ?? "",
   })
 }

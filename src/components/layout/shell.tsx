@@ -5,7 +5,7 @@ import { messageOf, useDemo } from "@/app/demo-provider"
 import { notifications } from "@/services/selectors"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { OwnerAiChat } from "@/components/ai/owner-ai-chat"
+import { OwnerAiChat, StaffAiChat } from "@/components/ai/owner-ai-chat"
 
 const modules = [
   { to: "/", name: "Dashboard", icon: LayoutDashboard },
@@ -148,5 +148,6 @@ export function Shell() {
       </main>
     </div>
     {authMode === "neon" && authUser?.role === "owner" && <OwnerAiChat />}
+    {authMode === "neon" && authUser?.role === "staff" && <StaffAiChat />}
   </div>
 }

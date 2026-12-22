@@ -893,6 +893,36 @@ textarea.control { height: auto; min-height: 84px; padding: 8px 10px; resize: ve
   background: #152239;
   box-shadow: 0 8px 22px rgba(15, 28, 50, 0.32);
 }
+.ai-fab-staff {
+  background: linear-gradient(135deg, #0d9488 0%, #059669 100%);
+  box-shadow: 0 10px 26px rgba(5, 150, 105, 0.38), 0 2px 6px rgba(15, 28, 50, 0.16);
+}
+.ai-fab-staff:hover {
+  box-shadow: 0 14px 32px rgba(5, 150, 105, 0.45), 0 4px 10px rgba(15, 28, 50, 0.2);
+}
+.ai-fab-staff.ai-fab-open {
+  background: #152239;
+  box-shadow: 0 8px 22px rgba(15, 28, 50, 0.32);
+}
+.ai-chat-header-staff {
+  background: linear-gradient(135deg, #0b3b36 0%, #0f5e53 100%);
+}
+.ai-chat-avatar-staff {
+  background: linear-gradient(135deg, #10b981 0%, #0d9488 100%);
+}
+.ai-welcome-icon-staff {
+  background: var(--green-bg);
+  color: var(--green-text);
+}
+.ai-chat-staff .ai-msg-user .ai-bubble {
+  background: #0d9488;
+}
+.ai-send-btn-staff {
+  background: #0d9488;
+}
+.ai-send-btn-staff:hover:not(:disabled) {
+  background: #0f766e;
+}
 .ai-chat-panel {
   position: fixed;
   right: 24px;

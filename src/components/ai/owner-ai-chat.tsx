@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import {
-  Check, Copy, Database, Maximize2, Minimize2, RotateCcw, Send, Sparkles, X,
+  Check, Copy, Database, Maximize2, Minimize2, PhoneCall, RotateCcw, Send, Sparkles, X,
 } from "lucide-react"
 
 interface SourceCitation {
@@ -18,12 +18,34 @@ interface ChatMessage {
   model?: string
 }
 
-const STARTER_PROMPTS = [
+const OWNER_STARTER_PROMPTS = [
   "Give me a sales summary by financial year",
   "Top 10 customers in FY 2026–27",
   "Which top customers are missing mobile numbers?",
   "Top 10 selling products by value",
 ]
+
+const STAFF_STARTER_PROMPTS = [
+  "Which customers are overdue after the 7-day grace period?",
+  "Any callbacks due today or overdue?",
+  "Show recent customers missing mobile numbers",
+  "Draft a polite WhatsApp follow-up message",
+]
+
+interface AiChatConfig {
+  endpoint: string
+  title: string
+  subtitle: string
+  welcomeTitle: string
+  welcomeDetail: string
+  placeholder: string
+  openLabel: string
+  closeLabel: string
+  fabTitle: string
+  loadingLabel: string
+  starterPrompts: string[]
+  variant: "owner" | "staff"
+}
 
 function renderInline(text: string): React.ReactNode[] {
   const nodes: React.ReactNode[] = []
@@ -157,7 +179,7 @@ function MarkdownText({ text }: { text: string }) {
   return <div className="ai-markdown">{blocks}</div>
 }
 
-export function OwnerAiChat() {
+function AiChatWidget({ config }: { config: AiChatConfig }) {
   const [open, setOpen] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const [messages, setMessages] = useState<ChatMessage[]>([])
@@ -167,6 +189,7 @@ export function OwnerAiChat() {
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
+  const FabIcon = config.variant === "staff" ? PhoneCall : Sparkles
 
   useEffect(() => {
     if (open) {
@@ -198,7 +221,7 @@ export function OwnerAiChat() {
     setLoading(true)
 
     try {
-      const response = await fetch("/__ob/api/ai/chat", {
+      const response = await fetch(config.endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -239,20 +262,22 @@ export function OwnerAiChat() {
     window.setTimeout(() => setCopiedId(current => (current === id ? null : current)), 1800)
   }
 
+  const isStaff = config.variant === "staff"
+
   return <>
     {open && (
       <section
-        className={"ai-chat-panel" + (expanded ? " ai-chat-expanded" : "")}
+        className={"ai-chat-panel" + (expanded ? " ai-chat-expanded" : "") + (isStaff ? " ai-chat-staff" : "")}
         role="dialog"
-        aria-label="OB AI Database Assistant"
+        aria-label={config.title}
         onKeyDown={e => { if (e.key === "Escape") setOpen(false) }}
       >
-        <header className="ai-chat-header">
+        <header className={"ai-chat-header" + (isStaff ? " ai-chat-header-staff" : "")}>
           <div className="ai-chat-title">
-            <span className="ai-chat-avatar"><Sparkles size={16} /></span>
+            <span className={"ai-chat-avatar" + (isStaff ? " ai-chat-avatar-staff" : "")}><FabIcon size={16} /></span>
             <div>
-              <strong>OB AI Assistant</strong>
-              <small><Database size={11} /> Owner-only · Live Neon RAG</small>
+              <strong>{config.title}</strong>
+              <small><Database size={11} /> {config.subtitle}</small>
             </div>
           </div>
           <div className="ai-chat-actions">
@@ -291,11 +316,11 @@ export function OwnerAiChat() {
         <div className="ai-chat-body" ref={scrollRef}>
           {messages.length === 0 && (
             <div className="ai-welcome">
-              <div className="ai-welcome-icon"><Sparkles size={22} /></div>
-              <h3>Ask your database anything</h3>
-              <p>Live read-only queries across customers, invoices, items, purchase cycles, and follow-ups.</p>
+              <div className={"ai-welcome-icon" + (isStaff ? " ai-welcome-icon-staff" : "")}><FabIcon size={22} /></div>
+              <h3>{config.welcomeTitle}</h3>
+              <p>{config.welcomeDetail}</p>
               <div className="ai-chips">
-                {STARTER_PROMPTS.map(prompt => (
+                {config.starterPrompts.map(prompt => (
                   <button
                     key={prompt}
                     type="button"
@@ -348,7 +373,7 @@ export function OwnerAiChat() {
             <div className="ai-msg ai-msg-assistant">
               <div className="ai-bubble ai-thinking">
                 <span className="ai-dot" /><span className="ai-dot" /><span className="ai-dot" />
-                <span>Querying Neon database…</span>
+                <span>{config.loadingLabel}</span>
               </div>
             </div>
           )}
@@ -364,7 +389,7 @@ export function OwnerAiChat() {
             ref={inputRef}
             className="ai-input"
             rows={1}
-            placeholder="Ask about sales, customers, products, follow-ups…"
+            placeholder={config.placeholder}
             value={input}
             disabled={loading}
             onChange={e => setInput(e.target.value)}
@@ -377,7 +402,7 @@ export function OwnerAiChat() {
           />
           <button
             type="submit"
-            className="ai-send-btn"
+            className={"ai-send-btn" + (isStaff ? " ai-send-btn-staff" : "")}
             disabled={loading || !input.trim()}
             aria-label="Send message"
           >
@@ -389,13 +414,47 @@ export function OwnerAiChat() {
 
     <button
       type="button"
-      className={"ai-fab" + (open ? " ai-fab-open" : "")}
-      aria-label={open ? "Close AI Database Assistant" : "Open AI Database Assistant"}
+      className={"ai-fab" + (isStaff ? " ai-fab-staff" : "") + (open ? " ai-fab-open" : "")}
+      aria-label={open ? config.closeLabel : config.openLabel}
       aria-expanded={open}
-      title="AI Database Assistant (Owner only)"
+      title={config.fabTitle}
       onClick={() => setOpen(v => !v)}
     >
-      {open ? <X size={24} /> : <Sparkles size={24} />}
+      {open ? <X size={24} /> : <FabIcon size={23} />}
     </button>
   </>
+}
+
+export function OwnerAiChat() {
+  return <AiChatWidget config={{
+    endpoint: "/__ob/api/ai/chat",
+    title: "OB AI Assistant",
+    subtitle: "Owner-only · Live Neon RAG",
+    welcomeTitle: "Ask your database anything",
+    welcomeDetail: "Live read-only queries across customers, invoices, items, purchase cycles, and follow-ups.",
+    placeholder: "Ask about sales, customers, products, follow-ups…",
+    openLabel: "Open AI Database Assistant",
+    closeLabel: "Close AI Database Assistant",
+    fabTitle: "AI Database Assistant (Owner only)",
+    loadingLabel: "Querying Neon database…",
+    starterPrompts: OWNER_STARTER_PROMPTS,
+    variant: "owner",
+  }} />
+}
+
+export function StaffAiChat() {
+  return <AiChatWidget config={{
+    endpoint: "/__ob/api/ai/staff-chat",
+    title: "Follow-up AI Assistant",
+    subtitle: "Staff-only · Follow-ups & contacts",
+    welcomeTitle: "Follow-up help, fast",
+    welcomeDetail: "Check overdue recurring customers (7-day grace), callbacks, contacts, conversation history, or draft follow-up messages. No sales or pricing data.",
+    placeholder: "Ask about callbacks, overdue follow-ups, contacts…",
+    openLabel: "Open Follow-up AI Assistant",
+    closeLabel: "Close Follow-up AI Assistant",
+    fabTitle: "Follow-up AI Assistant (Staff only)",
+    loadingLabel: "Checking follow-up records…",
+    starterPrompts: STAFF_STARTER_PROMPTS,
+    variant: "staff",
+  }} />
 }

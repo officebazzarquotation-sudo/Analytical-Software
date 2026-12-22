@@ -21,6 +21,7 @@ import {
   saveCustomerMobilesDb, saveFollowUpDb, saveProductDb, saveSettingsDb,
 } from "./neon-db"
 import { runOwnerAiChat } from "./ai-rag"
+import { runStaffFollowUpAiChat } from "./staff-ai-rag"
 
 const textList = z.array(z.string())
 const mobileEdit = z.object({ before: textList, after: textList })
@@ -69,6 +70,7 @@ const openWorkbooks = new Map<string, OpenWorkbook>()
 export interface NeonApiOptions {
   databaseUrl: string
   geminiApiKey?: string
+  geminiStaffApiKey?: string
   readWorkbook?: (base64: string) => Promise<WorkbookSheet[]>
 }
 
@@ -233,6 +235,27 @@ export async function handleNeonApi(
         return
       }
       const result = await runOwnerAiChat(sql, apiKey, parsed.data.messages)
+      sendJson(request, response, 200, result)
+      return
+    }
+
+    // Staff-only non-financial Follow-up AI assistant (GEMINI_API_KEY_2)
+    if (method === "POST" && path === "/ai/staff-chat") {
+      if (user.role !== "staff") {
+        sendJson(request, response, 403, { error: "Staff access is required for the Follow-up AI Assistant." })
+        return
+      }
+      const parsed = aiChatSchema.safeParse(await readBody(request))
+      if (!parsed.success) {
+        sendJson(request, response, 400, { error: parsed.error.issues[0].message })
+        return
+      }
+      const apiKey = (options.geminiStaffApiKey ?? process.env.GEMINI_API_KEY_2 ?? "").trim()
+      if (!apiKey) {
+        sendJson(request, response, 503, { error: "GEMINI_API_KEY_2 is not configured on the server." })
+        return
+      }
+      const result = await runStaffFollowUpAiChat(sql, apiKey, parsed.data.messages)
       sendJson(request, response, 200, result)
       return
     }
