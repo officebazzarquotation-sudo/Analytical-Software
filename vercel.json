@@ -1,11 +1,12 @@
 {
   "functions": {
-    "api/**/*.ts": {
+    "api/index.ts": {
       "maxDuration": 60
     }
   },
   "rewrites": [
-    { "source": "/__ob/api/:path*", "destination": "/api/:path*" },
-    { "source": "/((?!api/|assets/).*)", "destination": "/index.html" }
+    { "source": "/__ob/api/:path*", "destination": "/api/index?path=/:path*" },
+    { "source": "/api/:path*", "destination": "/api/index?path=/:path*" },
+    { "source": "/((?!api/|__ob/api/|assets/).*)", "destination": "/index.html" }
   ]
 }
