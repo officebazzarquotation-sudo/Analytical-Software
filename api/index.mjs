@@ -21714,6 +21714,20 @@ function formatInr(paise) {
     maximumFractionDigits: 2
   }).format(numeric / 100);
 }
+function formatSqlRowsWithInr(rows) {
+  return rows.map((row) => {
+    const out = {};
+    for (const [k, v] of Object.entries(row)) {
+      if (/_paise$/i.test(k) && v !== null && v !== void 0) {
+        const inrKey = k.replace(/_paise$/i, "_inr");
+        out[inrKey] = formatInr(v);
+      } else {
+        out[k] = v;
+      }
+    }
+    return out;
+  });
+}
 function validateReadOnlySql(rawQuery) {
   const trimmed = String(rawQuery ?? "").trim().replace(/;+\s*$/, "").trim();
   if (!trimmed) return { ok: false, error: "SQL query is empty." };
@@ -22151,13 +22165,13 @@ async function executeTool(sql, name, args, sources) {
       return { error: validated.error };
     }
     const rows = await sql.query(validated.sql);
-    const sliced = rows.slice(0, MAX_SQL_ROWS);
+    const formatted = formatSqlRowsWithInr(rows.slice(0, MAX_SQL_ROWS));
     sources.push({ tool: name, label: `SQL: ${reason}`, rowCount: rows.length });
     return {
-      returned_rows: sliced.length,
+      returned_rows: formatted.length,
       total_fetched: rows.length,
       truncated: rows.length > MAX_SQL_ROWS,
-      rows: sliced
+      rows: formatted
     };
   }
   return { error: `Unknown tool: ${name}` };
@@ -22192,8 +22206,13 @@ You have live read-only RAG access to the company's Neon PostgreSQL database via
 - \`marketers(id, name, is_default, active)\`
 - \`workspace_settings(company_name, financial_year, amount_type, date_format, theme)\`
 
+### Monetary Precision (CRITICAL)
+- **ALWAYS prefer** \`get_sales_summary\`, \`search_customers\`, \`get_customer_360\`, \`search_products\`, and \`get_follow_up_summary\` FIRST because they return exact server-formatted INR strings (e.g. \`\u20B915,50,42,887.96\`).
+- Also check the **Current Live Database Snapshot** above \u2014 if exact FY totals are already there, copy them VERBATIM.
+- When you do use \`run_readonly_sql\`, ALWAYS alias monetary sums ending in \`_paise\` (e.g. \`sum(gross_amount_paise) AS gross_paise\`). The server automatically converts every \`*_paise\` column to an exact \`*_inr\` string (\`\u20B9XX,XX,XXX.XX\`). **NEVER divide paise by 10 or 100 in SQL or mentally \u2014 copy the \`*_inr\` string verbatim.**
+
 ### Answering Style
-- Always ground numbers in live database results via your tools \u2014 never guess or fabricate values.
+- Always ground numbers in live database results via your tools \u2014 never guess, round roughly, or shift decimal places.
 - Be concise, executive-friendly, and clear. Use compact Markdown tables for rankings/comparisons and bold key totals.
 - Explicitly mention date ranges / coverage limits when relevant (for example, note that verified \`invoice_items\` currently cover FY 2026\u201327 if querying older item details).
 `.trim();

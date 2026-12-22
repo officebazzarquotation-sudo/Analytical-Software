@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { formatInr, validateReadOnlySql } from "../../server/ai-rag"
+import { formatInr, formatSqlRowsWithInr, validateReadOnlySql } from "../../server/ai-rag"
 
 describe("AI RAG read-only SQL validator", () => {
   it("allows clean SELECT and WITH queries and adds a safe LIMIT", () => {
@@ -40,5 +40,17 @@ describe("AI RAG read-only SQL validator", () => {
     expect(formatInr(15504288796)).toBe("₹15,50,42,887.96")
     expect(formatInr(0)).toBe("₹0.00")
     expect(formatInr(null)).toBe("₹0.00")
+  })
+
+  it("auto-converts *_paise SQL columns to exact *_inr strings", () => {
+    const out = formatSqlRowsWithInr([
+      { fy: "FY 2026-27", gross_paise: "15504288796", gst_paise: 2596278274, invoices: 11707 },
+    ])
+    expect(out[0]).toEqual({
+      fy: "FY 2026-27",
+      gross_inr: "₹15,50,42,887.96",
+      gst_inr: "₹2,59,62,782.74",
+      invoices: 11707,
+    })
   })
 })

@@ -27,7 +27,7 @@ const STARTER_PROMPTS = [
 
 function renderInline(text: string): React.ReactNode[] {
   const nodes: React.ReactNode[] = []
-  const pattern = /(\*\*[^*]+\*\*|`[^`]+`)/g
+  const pattern = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*\n]+\*)/g
   let last = 0
   let match: RegExpExecArray | null
   let idx = 0
@@ -38,6 +38,8 @@ function renderInline(text: string): React.ReactNode[] {
       nodes.push(<strong key={idx++}>{token.slice(2, -2)}</strong>)
     } else if (token.startsWith("`")) {
       nodes.push(<code key={idx++} className="ai-inline-code">{token.slice(1, -1)}</code>)
+    } else if (token.startsWith("*")) {
+      nodes.push(<em key={idx++}>{token.slice(1, -1)}</em>)
     }
     last = match.index + token.length
   }
@@ -89,6 +91,13 @@ function MarkdownText({ text }: { text: string }) {
       continue
     }
 
+    // Horizontal rule
+    if (/^\s*-{3,}\s*$/.test(line)) {
+      blocks.push(<hr key={key++} className="ai-hr" />)
+      i++
+      continue
+    }
+
     // Heading
     const heading = line.match(/^#{1,3}\s+(.+)$/)
     if (heading) {
@@ -136,6 +145,7 @@ function MarkdownText({ text }: { text: string }) {
       !/^\s*[-*•]\s+/.test(lines[i]) &&
       !/^\s*\d+[.)]\s+/.test(lines[i]) &&
       !/^#{1,3}\s+/.test(lines[i]) &&
+      !/^\s*-{3,}\s*$/.test(lines[i]) &&
       !(lines[i].includes("|") && i + 1 < lines.length && isSeparatorRow(lines[i + 1]))
     ) {
       para.push(lines[i])
@@ -165,9 +175,16 @@ export function OwnerAiChat() {
   }, [open])
 
   useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+    if (!scrollRef.current) return
+    const lastMsg = messages[messages.length - 1]
+    if (!loading && lastMsg?.role === "assistant") {
+      const el = scrollRef.current.querySelector(`[data-msg-id="${lastMsg.id}"]`) as HTMLElement | null
+      if (el) {
+        scrollRef.current.scrollTop = Math.max(0, el.offsetTop - 12)
+        return
+      }
     }
+    scrollRef.current.scrollTop = scrollRef.current.scrollHeight
   }, [messages, loading, open])
 
   async function sendMessage(rawText?: string) {
@@ -293,7 +310,7 @@ export function OwnerAiChat() {
           )}
 
           {messages.map(msg => (
-            <div key={msg.id} className={"ai-msg ai-msg-" + msg.role}>
+            <div key={msg.id} data-msg-id={msg.id} className={"ai-msg ai-msg-" + msg.role}>
               <div className="ai-bubble">
                 {msg.role === "assistant"
                   ? <MarkdownText text={msg.content} />

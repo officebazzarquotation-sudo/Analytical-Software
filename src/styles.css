@@ -1031,6 +1031,7 @@ textarea.control { height: auto; min-height: 84px; padding: 8px 10px; resize: ve
 }
 .ai-markdown { display: grid; gap: 8px; }
 .ai-para { margin: 0; }
+.ai-hr { border: 0; border-top: 1px solid var(--border); margin: 4px 0; }
 .ai-heading { margin: 4px 0 0; font-size: 13px; font-weight: 700; color: var(--foreground); }
 .ai-list { margin: 0; padding-left: 18px; display: grid; gap: 3px; }
 .ai-inline-code {
