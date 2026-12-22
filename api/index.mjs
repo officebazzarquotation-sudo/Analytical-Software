@@ -21694,7 +21694,12 @@ async function confirmImportDeletionDb(sql, userId, id, revision) {
 var MAX_TOOL_ROUNDS = 5;
 var MAX_SQL_ROWS = 60;
 var MAX_TOOL_JSON_CHARS = 18e3;
-var DEFAULT_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash"];
+var DEFAULT_MODELS = [
+  process.env.GEMINI_MODEL?.trim(),
+  "gemini-3.8-flash",
+  "gemini-3.0-flash",
+  "gemini-2.5-flash"
+].filter((m) => Boolean(m));
 var FORBIDDEN_SQL_PATTERN = /\b(insert|update|delete|drop|alter|truncate|create|grant|revoke|copy|call|do|execute|prepare|deallocate|vacuum|analyze|reindex|cluster|lock|listen|notify|unlisten|discard|set|reset|show|comment|rename|merge|replace|pg_sleep|pg_read_file|pg_read_binary_file|pg_ls_dir|pg_terminate_backend|pg_cancel_backend|dblink|lo_import|lo_export|lo_unlink|txid_current)\b/i;
 var FORBIDDEN_TABLES_PATTERN = /\b(app_users|user_sessions|password_hash|token_hash|pg_catalog|information_schema|pg_shadow|pg_authid|pg_roles|pg_user|pg_stat_activity)\b/i;
 function formatInr(paise) {
@@ -22210,6 +22215,32 @@ async function callGemini(apiKey, model, body) {
   }
   return res.json();
 }
+async function callGeminiWithFallback(apiKey, initialModel, body) {
+  const candidates = [.../* @__PURE__ */ new Set([initialModel, ...DEFAULT_MODELS])];
+  let lastError;
+  for (const model of candidates) {
+    try {
+      const json2 = await callGemini(apiKey, model, body);
+      return { model, json: json2 };
+    } catch (err) {
+      lastError = err;
+      const status = err.status;
+      if (status !== 404 && status !== 400) throw err;
+    }
+  }
+  const listRes = await fetch("https://generativelanguage.googleapis.com/v1beta/models", {
+    headers: { "x-goog-api-key": apiKey }
+  });
+  if (listRes.ok) {
+    const data = await listRes.json();
+    const discovered = (data.models ?? []).filter((m) => m.name && m.supportedGenerationMethods?.includes("generateContent") && /flash/i.test(m.name) && !/lite|preview|image|audio|tts/i.test(m.name)).map((m) => m.name.replace(/^models\//, "")).filter((m) => !candidates.includes(m)).sort().reverse();
+    if (discovered.length) {
+      const json2 = await callGemini(apiKey, discovered[0], body);
+      return { model: discovered[0], json: json2 };
+    }
+  }
+  throw lastError ?? new Error("No available Gemini model found.");
+}
 async function runOwnerAiChat(sql, apiKey, messages) {
   if (!apiKey) {
     throw new Error("GEMINI_API_KEY is not configured on the server.");
@@ -22244,16 +22275,12 @@ ${liveSnapshot}
       }
     };
     let responseJson;
-    try {
+    if (round === 0) {
+      const first = await callGeminiWithFallback(apiKey, activeModel, payload);
+      activeModel = first.model;
+      responseJson = first.json;
+    } else {
       responseJson = await callGemini(apiKey, activeModel, payload);
-    } catch (err) {
-      const status = err.status;
-      if (round === 0 && activeModel === DEFAULT_MODELS[0] && (status === 404 || status === 400)) {
-        activeModel = DEFAULT_MODELS[1];
-        responseJson = await callGemini(apiKey, activeModel, payload);
-      } else {
-        throw err;
-      }
     }
     const candidateContent = responseJson.candidates?.[0]?.content;
     if (!candidateContent?.parts?.length) {

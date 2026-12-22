@@ -24,7 +24,12 @@ export interface AiChatResult {
 const MAX_TOOL_ROUNDS = 5
 const MAX_SQL_ROWS = 60
 const MAX_TOOL_JSON_CHARS = 18_000
-const DEFAULT_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash"]
+const DEFAULT_MODELS = [
+  process.env.GEMINI_MODEL?.trim(),
+  "gemini-3.8-flash",
+  "gemini-3.0-flash",
+  "gemini-2.5-flash",
+].filter((m): m is string => Boolean(m))
 
 const FORBIDDEN_SQL_PATTERN = /\b(insert|update|delete|drop|alter|truncate|create|grant|revoke|copy|call|do|execute|prepare|deallocate|vacuum|analyze|reindex|cluster|lock|listen|notify|unlisten|discard|set|reset|show|comment|rename|merge|replace|pg_sleep|pg_read_file|pg_read_binary_file|pg_ls_dir|pg_terminate_backend|pg_cancel_backend|dblink|lo_import|lo_export|lo_unlink|txid_current)\b/i
 const FORBIDDEN_TABLES_PATTERN = /\b(app_users|user_sessions|password_hash|token_hash|pg_catalog|information_schema|pg_shadow|pg_authid|pg_roles|pg_user|pg_stat_activity)\b/i
@@ -595,6 +600,39 @@ async function callGemini(apiKey: string, model: string, body: Record<string, un
   }>
 }
 
+async function callGeminiWithFallback(apiKey: string, initialModel: string, body: Record<string, unknown>) {
+  const candidates = [...new Set([initialModel, ...DEFAULT_MODELS])]
+  let lastError: unknown
+  for (const model of candidates) {
+    try {
+      const json = await callGemini(apiKey, model, body)
+      return { model, json }
+    } catch (err) {
+      lastError = err
+      const status = (err as { status?: number }).status
+      if (status !== 404 && status !== 400) throw err
+    }
+  }
+  // Auto-discover available flash model if static names returned 404
+  const listRes = await fetch("https://generativelanguage.googleapis.com/v1beta/models", {
+    headers: { "x-goog-api-key": apiKey },
+  })
+  if (listRes.ok) {
+    const data = await listRes.json() as { models?: Array<{ name?: string; supportedGenerationMethods?: string[] }> }
+    const discovered = (data.models ?? [])
+      .filter(m => m.name && m.supportedGenerationMethods?.includes("generateContent") && /flash/i.test(m.name) && !/lite|preview|image|audio|tts/i.test(m.name))
+      .map(m => m.name!.replace(/^models\//, ""))
+      .filter(m => !candidates.includes(m))
+      .sort()
+      .reverse()
+    if (discovered.length) {
+      const json = await callGemini(apiKey, discovered[0], body)
+      return { model: discovered[0], json }
+    }
+  }
+  throw lastError ?? new Error("No available Gemini model found.")
+}
+
 export async function runOwnerAiChat(
   sql: Sql,
   apiKey: string,
@@ -633,16 +671,12 @@ export async function runOwnerAiChat(
     }
 
     let responseJson: { candidates?: Array<{ content?: GeminiContent }> }
-    try {
+    if (round === 0) {
+      const first = await callGeminiWithFallback(apiKey, activeModel, payload)
+      activeModel = first.model
+      responseJson = first.json
+    } else {
       responseJson = await callGemini(apiKey, activeModel, payload)
-    } catch (err) {
-      const status = (err as { status?: number }).status
-      if (round === 0 && activeModel === DEFAULT_MODELS[0] && (status === 404 || status === 400)) {
-        activeModel = DEFAULT_MODELS[1]
-        responseJson = await callGemini(apiKey, activeModel, payload)
-      } else {
-        throw err
-      }
     }
 
     const candidateContent = responseJson.candidates?.[0]?.content
