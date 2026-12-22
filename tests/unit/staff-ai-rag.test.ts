@@ -30,6 +30,7 @@ describe("Staff Follow-up AI non-financial guardrails", () => {
     expect(detectStaffFallbackIntent("scheduled callbacks")).toEqual({ kind: "scheduled" })
     expect(detectStaffFallbackIntent("customers missing mobile numbers")).toEqual({ kind: "missing_mobiles" })
     expect(detectStaffFallbackIntent("overdue customers to call")).toEqual({ kind: "overdue_purchases" })
+    expect(detectStaffFallbackIntent("Which customers are overdue after the 7-day grace period?")).toEqual({ kind: "overdue_purchases" })
     expect(detectStaffFallbackIntent("follow-up summary")).toEqual({ kind: "overview" })
     expect(detectStaffFallbackIntent("hi")).toBeNull()
   })

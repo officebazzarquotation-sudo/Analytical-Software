@@ -22652,7 +22652,8 @@ function detectStaffFallbackIntent(text2) {
   if (/\boverdue\s+(?:callback|follow|task|call)s?\b/.test(q)) return { kind: "overdue_callbacks" };
   if (/\b(scheduled|upcoming)\b.*\b(callback|follow|call)s?\b|\bcallbacks?\s+scheduled\b/.test(q)) return { kind: "scheduled" };
   if (/\b(missing|without|no)\b.*\b(mobiles?|phones?|contacts?|numbers?)\b/.test(q)) return { kind: "missing_mobiles" };
-  if (/\b(overdue|lapsed|inactive|due)\b.*\b(purchase|customer|cycle|follow|call|reorder|buy)s?\b|\bwho\s+(?:to\s+)?(?:call|follow\s*up|contact)\b/.test(q)) return { kind: "overdue_purchases" };
+  if (/\b(overdue|lapsed|inactive|grace\s*period)\b/.test(q) && !/\bcallback\b/.test(q)) return { kind: "overdue_purchases" };
+  if (/\bwho\s+(?:to\s+)?(?:call|follow\s*up|contact)\b/.test(q)) return { kind: "overdue_purchases" };
   if (/\b(follow[- ]?up|summary|overview|status|queue|task|pending)\b/.test(q)) return { kind: "overview" };
   return null;
 }
@@ -23269,12 +23270,21 @@ ${snapshot}
         responseJson = first.json;
       } else {
         const remaining = Math.max(8e3, OVERALL_DEADLINE_MS2 - (Date.now() - started));
-        responseJson = await callGemini2(
-          apiKey,
-          activeModel,
-          withModelGenerationConfig2(activeModel, payload, !useThinkingConfig),
-          Math.min(GEMINI_TIMEOUT_MS2, remaining)
-        );
+        try {
+          responseJson = await callGemini2(
+            apiKey,
+            activeModel,
+            withModelGenerationConfig2(activeModel, payload, !useThinkingConfig),
+            Math.min(GEMINI_TIMEOUT_MS2, remaining)
+          );
+        } catch (roundErr) {
+          if (!isRetryableGeminiError2(roundErr)) throw roundErr;
+          await new Promise((r) => setTimeout(r, 850));
+          const retry = await callGeminiWithFallback2(apiKey, activeModel, payload);
+          activeModel = retry.model;
+          useThinkingConfig = retry.useThinkingConfig;
+          responseJson = retry.json;
+        }
       }
     } catch (geminiErr) {
       if (isRetryableGeminiError2(geminiErr)) {
