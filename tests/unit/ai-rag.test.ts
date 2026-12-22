@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { formatInr, formatSqlRowsWithInr, validateReadOnlySql } from "../../server/ai-rag"
+import { detectLocalFallbackIntent, formatInr, formatSqlRowsWithInr, validateReadOnlySql } from "../../server/ai-rag"
 
 describe("AI RAG read-only SQL validator", () => {
   it("allows clean SELECT and WITH queries and adds a safe LIMIT", () => {
@@ -52,5 +52,14 @@ describe("AI RAG read-only SQL validator", () => {
       gst_inr: "₹2,59,62,782.74",
       invoices: 11707,
     })
+  })
+
+  it("detects direct Neon fallback intents when Gemini is rate-limited", () => {
+    expect(detectLocalFallbackIntent("sales of december")).toMatchObject({ kind: "month_sales", month: 12, year: 2026 })
+    expect(detectLocalFallbackIntent("top 10 customers")).toEqual({ kind: "top_customers" })
+    expect(detectLocalFallbackIntent("top selling products")).toEqual({ kind: "top_products" })
+    expect(detectLocalFallbackIntent("customers missing mobile")).toEqual({ kind: "missing_mobiles" })
+    expect(detectLocalFallbackIntent("sales summary")).toEqual({ kind: "fy_sales" })
+    expect(detectLocalFallbackIntent("hi")).toBeNull()
   })
 })

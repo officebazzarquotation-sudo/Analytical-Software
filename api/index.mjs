@@ -21694,13 +21694,13 @@ async function confirmImportDeletionDb(sql, userId, id, revision) {
 var MAX_TOOL_ROUNDS = 4;
 var MAX_SQL_ROWS = 60;
 var MAX_TOOL_JSON_CHARS = 18e3;
-var OVERALL_DEADLINE_MS = 45e3;
-var GEMINI_TIMEOUT_MS = 18e3;
+var OVERALL_DEADLINE_MS = 4e4;
+var GEMINI_TIMEOUT_MS = 12e3;
 var DEFAULT_MODELS = [
   process.env.GEMINI_MODEL?.trim(),
   "gemini-3.5-flash-lite",
-  "gemini-3.8-flash",
-  "gemini-3.5-flash"
+  "gemini-3.5-flash",
+  "gemini-3.8-flash"
 ].filter((m) => Boolean(m));
 var FORBIDDEN_SQL_PATTERN = /\b(insert|update|delete|drop|alter|truncate|create|grant|revoke|copy|call|do|execute|prepare|deallocate|vacuum|analyze|reindex|cluster|lock|listen|notify|unlisten|discard|set|reset|show|comment|rename|merge|replace|pg_sleep|pg_read_file|pg_read_binary_file|pg_ls_dir|pg_terminate_backend|pg_cancel_backend|dblink|lo_import|lo_export|lo_unlink|txid_current)\b/i;
 var FORBIDDEN_TABLES_PATTERN = /\b(app_users|user_sessions|password_hash|token_hash|pg_catalog|information_schema|pg_shadow|pg_authid|pg_roles|pg_user|pg_stat_activity)\b/i;
@@ -22269,19 +22269,192 @@ async function callGemini(apiKey, model, body, timeoutMs = GEMINI_TIMEOUT_MS) {
   }
   return res.json();
 }
+var MONTH_MAP = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12
+};
+function detectLocalFallbackIntent(text2) {
+  const q = text2.trim().toLowerCase();
+  const monthMatch = q.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/);
+  if (monthMatch && /\b(sale|sales|revenue|gst|gross|net|invoice|bill|total|report|how much)\b/.test(q)) {
+    const month = MONTH_MAP[monthMatch[1]];
+    const yearMatch = q.match(/\b(202[0-9])\b/);
+    const today = businessToday();
+    const currentYear = Number(today.slice(0, 4));
+    const currentMonth = Number(today.slice(5, 7));
+    const year = yearMatch ? Number(yearMatch[1]) : month > currentMonth ? currentYear - 1 : currentYear;
+    const label = new Intl.DateTimeFormat("en-IN", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(Date.UTC(year, month - 1, 1)));
+    return { kind: "month_sales", year, month, label };
+  }
+  if (/\b(missing|without|no)\b.*\b(mobiles?|phones?|contacts?|numbers?)\b/.test(q)) return { kind: "missing_mobiles" };
+  if (/\b(top|best|highest|biggest)\b.*\b(customers?|clients?|part(?:y|ies)|buyers?)\b/.test(q)) return { kind: "top_customers" };
+  if (/\b(top|best|highest|most)\b.*\b(products?|items?|skus?|selling)\b/.test(q)) return { kind: "top_products" };
+  if (/\b(follow[- ]?ups?|callbacks?|overdue|scheduled)\b/.test(q)) return { kind: "follow_ups" };
+  if (/\b(sales summary|financial year|all fy|total sales|fy summary)\b/.test(q)) return { kind: "fy_sales" };
+  return null;
+}
+async function runLocalFallbackAnswer(sql, userText, sources) {
+  const intent = detectLocalFallbackIntent(userText);
+  if (!intent) return null;
+  if (intent.kind === "month_sales") {
+    const mm = String(intent.month).padStart(2, "0");
+    const from = `${intent.year}-${mm}-01`;
+    const lastDay = new Date(Date.UTC(intent.year, intent.month, 0)).getUTCDate();
+    const to = `${intent.year}-${mm}-${String(lastDay).padStart(2, "0")}`;
+    const [totalsRows, topCustRows] = await Promise.all([
+      sql.query(
+        `SELECT count(*)::int AS invoices, count(DISTINCT customer_id)::int AS customers,
+                coalesce(sum(gross_amount_paise),0)::bigint AS gross_paise,
+                coalesce(sum(gst_amount_paise),0)::bigint AS gst_paise,
+                coalesce(sum(net_amount_paise),0)::bigint AS net_paise,
+                min(bill_date)::text AS first_bill, max(bill_date)::text AS last_bill
+         FROM invoices WHERE bill_date >= $1::date AND bill_date <= $2::date`,
+        [from, to]
+      ),
+      sql.query(
+        `SELECT c.name, count(*)::int AS invoices, sum(i.gross_amount_paise)::bigint AS gross_paise, sum(i.net_amount_paise)::bigint AS net_paise
+         FROM invoices i JOIN customers c ON c.id = i.customer_id
+         WHERE i.bill_date >= $1::date AND i.bill_date <= $2::date
+         GROUP BY c.id, c.name ORDER BY gross_paise DESC LIMIT 5`,
+        [from, to]
+      )
+    ]);
+    const t = totalsRows[0];
+    sources.push({ tool: "local_sql", label: `Direct DB query: ${intent.label}`, rowCount: topCustRows.length });
+    const invCount = parseNumber(t?.invoices);
+    if (!invCount) {
+      return `No invoices are recorded in Neon for **${intent.label}** (${from} to ${to}).`;
+    }
+    const custTable = topCustRows.length ? `
+
+### Top 5 Customers in ${intent.label}
+| Customer | Invoices | Gross Sales | Net Sales |
+| :--- | :---: | :---: | :---: |
+` + topCustRows.map((r) => `| ${r.name} | ${parseNumber(r.invoices)} | ${formatInr(r.gross_paise)} | ${formatInr(r.net_paise)} |`).join("\n") : "";
+    return `Here are the live database sales for **${intent.label}** *(recorded dates: ${t.first_bill} to ${t.last_bill})*:
+
+| Metric | Value |
+| :--- | :--- |
+| **Invoices** | ${invCount.toLocaleString("en-IN")} |
+| **Distinct Customers** | ${parseNumber(t.customers).toLocaleString("en-IN")} |
+| **Gross Sales** | **${formatInr(t.gross_paise)}** |
+| **GST Total** | ${formatInr(t.gst_paise)} |
+| **Net Sales** | **${formatInr(t.net_paise)}** |${custTable}
+
+*Answered directly from Neon PostgreSQL while Gemini was temporarily rate-limited.*`;
+  }
+  if (intent.kind === "fy_sales") {
+    const rows = await sql.query(`
+      SELECT CASE WHEN EXTRACT(MONTH FROM bill_date)>=4 THEN EXTRACT(YEAR FROM bill_date)::int ELSE EXTRACT(YEAR FROM bill_date)::int-1 END AS fy_year,
+             count(*)::int AS invoices, count(DISTINCT customer_id)::int AS customers,
+             sum(gross_amount_paise)::bigint AS gross_paise, sum(gst_amount_paise)::bigint AS gst_paise, sum(net_amount_paise)::bigint AS net_paise
+      FROM invoices GROUP BY 1 ORDER BY 1
+    `);
+    sources.push({ tool: "local_sql", label: "Direct DB query: FY Sales", rowCount: rows.length });
+    return `### Sales Summary by Financial Year
+| Financial Year | Invoices | Customers | Gross Sales | GST Total | Net Sales |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+` + rows.map((r) => `| **${fyLabel(parseNumber(r.fy_year))}** | ${parseNumber(r.invoices).toLocaleString("en-IN")} | ${parseNumber(r.customers).toLocaleString("en-IN")} | ${formatInr(r.gross_paise)} | ${formatInr(r.gst_paise)} | ${formatInr(r.net_paise)} |`).join("\n") + `
+
+*Answered directly from Neon PostgreSQL while Gemini was temporarily rate-limited.*`;
+  }
+  if (intent.kind === "top_customers") {
+    const rows = await sql.query(`
+      SELECT c.name, count(*)::int AS invoices, sum(i.gross_amount_paise)::bigint AS gross_paise, sum(i.net_amount_paise)::bigint AS net_paise
+      FROM invoices i JOIN customers c ON c.id = i.customer_id
+      GROUP BY c.id, c.name ORDER BY gross_paise DESC LIMIT 10
+    `);
+    sources.push({ tool: "local_sql", label: "Direct DB query: Top Customers", rowCount: rows.length });
+    return `### Top 10 Customers (All Recorded History)
+| Customer | Invoices | Gross Sales | Net Sales |
+| :--- | :---: | :---: | :---: |
+` + rows.map((r) => `| ${r.name} | ${parseNumber(r.invoices)} | ${formatInr(r.gross_paise)} | ${formatInr(r.net_paise)} |`).join("\n") + `
+
+*Answered directly from Neon PostgreSQL while Gemini was temporarily rate-limited.*`;
+  }
+  if (intent.kind === "top_products") {
+    const rows = await sql.query(`
+      SELECT p.name, sum(ii.quantity)::float8 AS qty, sum(ii.amount_paise)::bigint AS amount_paise
+      FROM invoice_items ii JOIN products p ON p.id = ii.product_id
+      GROUP BY p.id, p.name ORDER BY amount_paise DESC LIMIT 10
+    `);
+    sources.push({ tool: "local_sql", label: "Direct DB query: Top Products", rowCount: rows.length });
+    return `### Top 10 Products (Verified Item Lines)
+| Product | Total Qty | Amount |
+| :--- | :---: | :---: |
+` + rows.map((r) => `| ${r.name} | ${r.qty} | ${formatInr(r.amount_paise)} |`).join("\n") + `
+
+*Answered directly from Neon PostgreSQL while Gemini was temporarily rate-limited.*`;
+  }
+  if (intent.kind === "missing_mobiles") {
+    const rows = await sql.query(`
+      SELECT c.name, count(i.bill_no)::int AS invoices, coalesce(sum(i.net_amount_paise),0)::bigint AS net_paise
+      FROM customers c LEFT JOIN invoices i ON i.customer_id = c.id
+      WHERE jsonb_array_length(c.mobile_numbers) = 0
+      GROUP BY c.id, c.name ORDER BY net_paise DESC, c.name ASC LIMIT 10
+    `);
+    sources.push({ tool: "local_sql", label: "Direct DB query: Missing Mobiles", rowCount: rows.length });
+    return `### Top 10 Customers Missing Mobile Numbers
+| Customer | Invoices | Lifetime Net Sales |
+| :--- | :---: | :---: |
+` + rows.map((r) => `| ${r.name} | ${parseNumber(r.invoices)} | ${formatInr(r.net_paise)} |`).join("\n") + `
+
+*Answered directly from Neon PostgreSQL while Gemini was temporarily rate-limited.*`;
+  }
+  if (intent.kind === "follow_ups") {
+    const counts2 = await sql.query(`SELECT status, count(*)::int AS count FROM follow_up_tasks GROUP BY status ORDER BY status`);
+    sources.push({ tool: "local_sql", label: "Direct DB query: Follow-ups", rowCount: counts2.length });
+    const summary = counts2.length ? counts2.map((r) => `- **${r.status}:** ${parseNumber(r.count)}`).join("\n") : "No follow-up tasks are saved in Neon yet.";
+    return `### Follow-up Task Summary
+${summary}
+
+*Answered directly from Neon PostgreSQL while Gemini was temporarily rate-limited.*`;
+  }
+  return null;
+}
 async function callGeminiWithFallback(apiKey, initialModel, body) {
-  const candidates = [.../* @__PURE__ */ new Set([initialModel, ...DEFAULT_MODELS])];
+  const orderedCandidates = [.../* @__PURE__ */ new Set([initialModel, ...DEFAULT_MODELS])];
+  const attempts = [];
+  for (const m of orderedCandidates) {
+    attempts.push(m);
+    if (m === "gemini-3.5-flash-lite") attempts.push(m);
+  }
   let lastError;
-  for (const model of candidates) {
+  for (let i = 0; i < attempts.length; i++) {
+    const model = attempts[i];
+    const isRetrySame = i > 0 && attempts[i - 1] === model;
+    if (isRetrySame) await new Promise((r) => setTimeout(r, 850));
     try {
-      const json2 = await callGemini(apiKey, model, withModelGenerationConfig(model, body));
+      const json2 = await callGemini(apiKey, model, withModelGenerationConfig(model, body), model.includes("flash-lite") ? 1e4 : GEMINI_TIMEOUT_MS);
       return { model, json: json2, useThinkingConfig: /^gemini-3/i.test(model) && !/flash-lite/i.test(model) };
     } catch (err) {
       lastError = err;
       const status = err.status;
       if (status === 400 && /^gemini-3/i.test(model) && !/flash-lite/i.test(model)) {
         try {
-          const json2 = await callGemini(apiKey, model, withModelGenerationConfig(model, body, true));
+          const json2 = await callGemini(apiKey, model, withModelGenerationConfig(model, body, true), GEMINI_TIMEOUT_MS);
           return { model, json: json2, useThinkingConfig: false };
         } catch (retryErr) {
           lastError = retryErr;
@@ -22292,18 +22465,25 @@ async function callGeminiWithFallback(apiKey, initialModel, body) {
       if (!isRetryableGeminiError(err)) throw err;
     }
   }
-  const listRes = await fetch("https://generativelanguage.googleapis.com/v1beta/models", {
-    headers: { "x-goog-api-key": apiKey },
-    signal: AbortSignal.timeout(8e3)
-  });
-  if (listRes.ok) {
-    const data = await listRes.json();
-    const discovered = (data.models ?? []).filter((m) => m.name && m.supportedGenerationMethods?.includes("generateContent") && /flash/i.test(m.name) && !/preview|image|audio|tts/i.test(m.name)).map((m) => m.name.replace(/^models\//, "")).filter((m) => !candidates.includes(m)).sort().reverse();
-    if (discovered.length) {
-      const model = discovered[0];
-      const json2 = await callGemini(apiKey, model, withModelGenerationConfig(model, body, true));
-      return { model, json: json2, useThinkingConfig: false };
+  try {
+    const listRes = await fetch("https://generativelanguage.googleapis.com/v1beta/models", {
+      headers: { "x-goog-api-key": apiKey },
+      signal: AbortSignal.timeout(6e3)
+    });
+    if (listRes.ok) {
+      const data = await listRes.json();
+      const discovered = (data.models ?? []).filter((m) => m.name && m.supportedGenerationMethods?.includes("generateContent") && /flash/i.test(m.name) && !/omni|preview|image|audio|tts/i.test(m.name)).map((m) => m.name.replace(/^models\//, "")).filter((m) => !orderedCandidates.includes(m)).sort().reverse();
+      for (const model of discovered.slice(0, 2)) {
+        try {
+          const json2 = await callGemini(apiKey, model, withModelGenerationConfig(model, body, true), 1e4);
+          return { model, json: json2, useThinkingConfig: false };
+        } catch (discErr) {
+          lastError = discErr;
+          if (!isRetryableGeminiError(discErr)) throw discErr;
+        }
+      }
     }
+  } catch {
   }
   throw lastError ?? new Error("No available Gemini model found.");
 }
@@ -22344,19 +22524,40 @@ ${liveSnapshot}
       }
     };
     let responseJson;
-    if (round === 0) {
-      const first = await callGeminiWithFallback(apiKey, activeModel, payload);
-      activeModel = first.model;
-      useThinkingConfig = first.useThinkingConfig;
-      responseJson = first.json;
-    } else {
-      const remaining = Math.max(8e3, OVERALL_DEADLINE_MS - (Date.now() - started));
-      responseJson = await callGemini(
-        apiKey,
-        activeModel,
-        withModelGenerationConfig(activeModel, payload, !useThinkingConfig),
-        Math.min(GEMINI_TIMEOUT_MS, remaining)
-      );
+    try {
+      if (round === 0) {
+        const first = await callGeminiWithFallback(apiKey, activeModel, payload);
+        activeModel = first.model;
+        useThinkingConfig = first.useThinkingConfig;
+        responseJson = first.json;
+      } else {
+        const remaining = Math.max(8e3, OVERALL_DEADLINE_MS - (Date.now() - started));
+        responseJson = await callGemini(
+          apiKey,
+          activeModel,
+          withModelGenerationConfig(activeModel, payload, !useThinkingConfig),
+          Math.min(GEMINI_TIMEOUT_MS, remaining)
+        );
+      }
+    } catch (geminiErr) {
+      if (isRetryableGeminiError(geminiErr)) {
+        const lastUserText = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
+        const fallbackReply = await runLocalFallbackAnswer(sql, lastUserText, sources).catch(() => null);
+        if (fallbackReply) {
+          return {
+            reply: fallbackReply,
+            sources,
+            model: "neon-direct-fallback",
+            elapsedMs: Date.now() - started
+          };
+        }
+        const status = geminiErr.status;
+        if (status === 429) {
+          throw new Error("Gemini API quota or rate limit was reached temporarily. Wait a few seconds and try again, or ask a direct question like 'sales of December 2026', 'sales summary', 'top customers', or 'top products'.");
+        }
+        throw new Error("Gemini is temporarily busy right now (high demand). Please retry in a few seconds, or ask 'sales of December 2026', 'sales summary', 'top customers', or 'top products' for an instant live DB answer.");
+      }
+      throw geminiErr;
     }
     const candidateContent = responseJson.candidates?.[0]?.content;
     if (!candidateContent?.parts?.length) {
