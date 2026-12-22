@@ -829,3 +829,41 @@ textarea.control { height: auto; min-height: 84px; padding: 8px 10px; resize: ve
 @media (max-width: 480px) {
   .auth-card { padding: 34px 22px 28px; }
 }
+
+.startup-screen {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--page);
+}
+.startup-card {
+  width: min(360px, 100%);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 22px 24px;
+  box-shadow: 0 8px 28px rgba(15, 28, 50, 0.08);
+  display: grid;
+  gap: 16px;
+}
+.startup-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.startup-brand > div { display: grid; gap: 2px; }
+.startup-brand strong { font-size: 14px; font-weight: 680; color: var(--foreground); }
+.startup-brand small { font-size: 12px; color: var(--muted-foreground); }
+.startup-progress {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--muted);
+  overflow: hidden;
+}
+.startup-progress > div {
+  height: 100%;
+  border-radius: inherit;
+  background: #1471f0;
+  transition: width 220ms ease;
+}

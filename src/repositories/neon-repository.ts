@@ -1,6 +1,7 @@
 import type { Customer, DemoState, FollowUpEvent, Invoice, Settings } from "../domain/types"
 import type { InvoiceItem, PurchasingNature } from "../domain/products/types"
 import type { DemoRepository } from "./demo-repository"
+import { clearCachedSnapshot, readCachedSnapshot, writeCachedSnapshot } from "./neon-cache"
 
 export type UserRole = "owner" | "staff"
 
@@ -22,6 +23,11 @@ export interface AuthStateResponse {
 
 export type SyncedState = DemoState & { syncRevision?: string }
 
+export interface LoadProgress {
+  label: string
+  percent: number
+}
+
 type BootstrapPayload = Omit<SyncedState, "invoices" | "invoiceItems"> & {
   invoiceCount: number
   itemCount: number
@@ -34,6 +40,11 @@ const unavailable = async (): Promise<never> => {
 }
 
 let cachedState: SyncedState | null = null
+let activeCacheKey = ""
+
+export function setNeonCacheContext(user: AuthUser | null) {
+  activeCacheKey = user ? `${user.id}:${user.role}` : ""
+}
 
 async function readJson<T>(response: Response): Promise<T> {
   if (!response.headers.get("content-type")?.includes("application/json")) {
@@ -61,46 +72,83 @@ function checkState(value: unknown): SyncedState {
     throw new Error("The Neon workspace data is incomplete.")
   }
   cachedState = state
+  if (activeCacheKey && state.syncRevision) {
+    void writeCachedSnapshot(activeCacheKey, state.syncRevision, state)
+  }
   return state
 }
 
-async function fetchInBatches<T>(total: number, size: number, loader: (offset: number, limit: number) => Promise<T[]>): Promise<T[]> {
+async function fetchInBatches<T>(
+  total: number,
+  size: number,
+  loader: (offset: number, limit: number) => Promise<T[]>,
+  onDone?: () => void,
+): Promise<T[]> {
   if (total <= 0) return []
   const offsets: number[] = []
   for (let offset = 0; offset < total; offset += size) offsets.push(offset)
   const results: T[][] = new Array(offsets.length)
-  const concurrency = 4
+  const concurrency = 6
   let next = 0
   async function worker() {
     while (next < offsets.length) {
       const index = next++
       results[index] = await loader(offsets[index], size)
+      onDone?.()
     }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, offsets.length) }, () => worker()))
   return results.flat()
 }
 
-async function loadChunked(): Promise<SyncedState> {
+export async function loadNeonWorkspace(
+  expectedRevision?: string,
+  onProgress?: (progress: LoadProgress) => void,
+): Promise<SyncedState> {
+  if (activeCacheKey && expectedRevision) {
+    const local = await readCachedSnapshot(activeCacheKey, expectedRevision)
+    if (local) {
+      cachedState = local
+      onProgress?.({ label: "Opening cached workspace…", percent: 100 })
+      return local
+    }
+  }
+
+  onProgress?.({ label: "Loading customers & settings…", percent: 10 })
   const bootstrap = await workspaceCall<BootstrapPayload>("loadBootstrap", [])
   const { invoiceCount, itemCount, invoiceChunkSize, itemChunkSize, ...rest } = bootstrap
+  const invSize = invoiceChunkSize || 10_000
+  const itemSize = itemChunkSize || 15_000
+  const totalChunks = Math.ceil(invoiceCount / invSize) + Math.ceil(itemCount / itemSize)
+  let doneChunks = 0
+  const tick = () => {
+    doneChunks += 1
+    const pct = totalChunks ? Math.min(95, 12 + Math.round((doneChunks / totalChunks) * 83)) : 95
+    onProgress?.({ label: `Syncing records (${doneChunks} of ${totalChunks} chunks)…`, percent: pct })
+  }
+
   const [invoices, invoiceItems] = await Promise.all([
-    fetchInBatches<Invoice>(invoiceCount, invoiceChunkSize || 10_000, async (offset, limit) => {
+    fetchInBatches<Invoice>(invoiceCount, invSize, async (offset, limit) => {
       const res = await workspaceCall<{ invoices: Invoice[] }>("loadInvoicesChunk", [offset, limit])
       return res.invoices
-    }),
-    fetchInBatches<InvoiceItem>(itemCount, itemChunkSize || 15_000, async (offset, limit) => {
+    }, tick),
+    fetchInBatches<InvoiceItem>(itemCount, itemSize, async (offset, limit) => {
       const res = await workspaceCall<{ invoiceItems: InvoiceItem[] }>("loadItemsChunk", [offset, limit])
       return res.invoiceItems
-    }),
+    }, tick),
   ])
+
+  onProgress?.({ label: "Preparing analytics…", percent: 98 })
   return checkState({ ...rest, invoices, invoiceItems })
 }
 
 function applyPatch(updater: (current: SyncedState) => SyncedState): Promise<SyncedState> {
-  if (!cachedState) return loadChunked()
+  if (!cachedState) return loadNeonWorkspace()
   const next = updater(cachedState)
   cachedState = next
+  if (activeCacheKey && next.syncRevision) {
+    void writeCachedSnapshot(activeCacheKey, next.syncRevision, next)
+  }
   return Promise.resolve(next)
 }
 
@@ -118,15 +166,15 @@ export const neonRepository: DemoRepository = {
     previewWorkbook: (...args) => workspaceCall("previewWorkbook", args, true),
     confirmWorkbook: async (...args) => {
       await workspaceCall("confirmWorkbook", args, true)
-      return loadChunked()
+      return loadNeonWorkspace()
     },
     closeWorkbook: async token => { await workspaceCall("closeWorkbook", [token], true) },
   },
-  load: loadChunked,
+  load: () => loadNeonWorkspace(),
   previewImportDeletion: id => workspaceCall("previewImportDeletion", [id]),
   confirmImportDeletion: async (...args) => {
     await workspaceCall("confirmImportDeletion", args)
-    return loadChunked()
+    return loadNeonWorkspace()
   },
   saveFollowUp: async (...args) => {
     const res = await workspaceCall<{ ok: true; patch: { syncRevision: string; customerId: string; followUps: FollowUpEvent[]; customer?: Customer } }>("saveFollowUp", args)
@@ -203,6 +251,8 @@ export async function loginWithPassword(payload: { email: string; password: stri
 
 export async function logoutSession(): Promise<void> {
   cachedState = null
+  activeCacheKey = ""
+  await clearCachedSnapshot()
   await fetch("/__ob/api/auth/logout", { method: "POST", credentials: "same-origin" })
 }
 

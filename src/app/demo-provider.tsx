@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react"
 import type { ReactNode } from "react"
+import { BarChart3 } from "lucide-react"
 import { businessToday, defaultPeriod, formatDate } from "@/domain/dates"
 import type { Period } from "@/domain/dates"
 import type { DemoState } from "@/domain/types"
@@ -10,8 +11,9 @@ import type { CustomerOverview } from "@/services/selectors"
 import { Button } from "@/components/ui/button"
 import { openWorkspace } from "@/repositories/local-workspace"
 import {
-  fetchAuthState, fetchSyncRevision, logoutSession, neonRepository,
-  type AuthUser, type SyncedState,
+  fetchAuthState, fetchSyncRevision, loadNeonWorkspace, logoutSession,
+  neonRepository, setNeonCacheContext,
+  type AuthUser, type LoadProgress, type SyncedState,
 } from "@/repositories/neon-repository"
 import { AuthGate } from "@/components/auth/auth-gate"
 
@@ -42,6 +44,23 @@ export function messageOf(error: unknown) {
   return error instanceof Error ? error.message : "Something went wrong. Please try again."
 }
 
+function LoadingScreen({ progress }: { progress: LoadProgress }) {
+  return <main className="startup startup-screen" role="status" aria-live="polite">
+    <section className="startup-card">
+      <div className="startup-brand">
+        <span className="brand-icon"><BarChart3 size={20} strokeWidth={2.4} /></span>
+        <div>
+          <strong>OB Analytical Software</strong>
+          <small>{progress.label}</small>
+        </div>
+      </div>
+      <div className="startup-progress" aria-hidden="true">
+        <div style={{ width: `${Math.max(8, progress.percent)}%` }} />
+      </div>
+    </section>
+  </main>
+}
+
 export function DemoProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<DemoState>()
   const [repository, setRepository] = useState(demoRepository)
@@ -49,6 +68,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   const [authUser, setAuthUser] = useState<AuthUser | null>(null)
   const [needsSetup, setNeedsSetup] = useState(false)
   const [authPending, setAuthPending] = useState(true)
+  const [progress, setProgress] = useState<LoadProgress>({ label: "Loading workspace…", percent: 12 })
   const [period, setPeriod] = useState<Period>()
   const [error, setError] = useState("")
   const [recovering, setRecovering] = useState(false)
@@ -82,23 +102,27 @@ export function DemoProvider({ children }: { children: ReactNode }) {
 
   const bootstrap = useCallback(async () => {
     setError("")
+    setProgress({ label: "Checking session…", percent: 8 })
     const auth = await fetchAuthState()
     if (auth.mode === "neon") {
       setAuthMode("neon")
       setNeedsSetup(Boolean(auth.needsSetup))
       if (!auth.user) {
+        setNeonCacheContext(null)
         setAuthUser(null)
         setState(undefined)
         setAuthPending(false)
         return
       }
+      setNeonCacheContext(auth.user)
       setAuthUser(auth.user)
       setRepository(neonRepository)
       setAuthPending(false)
-      const loaded = await neonRepository.load()
+      const loaded = await loadNeonWorkspace(auth.syncRevision, setProgress)
       applyLoaded(loaded)
       return
     }
+    setNeonCacheContext(null)
     setAuthUser(null)
     setNeedsSetup(false)
     const result = await openWorkspace(demoRepository)
@@ -136,7 +160,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
         const { revision } = await fetchSyncRevision()
         if (!active) return
         if (syncRevisionRef.current && revision !== syncRevisionRef.current) {
-          const next = await neonRepository.load()
+          const next = await loadNeonWorkspace(revision)
           if (active) applyLoaded(next)
         }
       } catch {
@@ -159,12 +183,15 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   }, [state?.settings.theme])
 
   async function onAuthenticated(user: AuthUser) {
+    setNeonCacheContext(user)
     setAuthUser(user)
     setNeedsSetup(false)
     setRepository(neonRepository)
     setError("")
+    setProgress({ label: "Loading workspace…", percent: 10 })
     try {
-      applyLoaded(await neonRepository.load())
+      const { revision } = await fetchSyncRevision().catch(() => ({ revision: undefined }))
+      applyLoaded(await loadNeonWorkspace(revision, setProgress))
     } catch (problem) {
       setError(messageOf(problem))
     }
@@ -200,13 +227,13 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     </div>
   </main>
 
-  if (authPending) return <main className="startup" role="status">Loading workspace…</main>
+  if (authPending) return <LoadingScreen progress={progress} />
 
   if (authMode === "neon" && !authUser) {
     return <AuthGate needsSetup={needsSetup} onAuthenticated={user => void onAuthenticated(user)} />
   }
 
-  if (!state || !period) return <main className="startup" role="status">Loading workspace…</main>
+  if (!state || !period) return <LoadingScreen progress={progress} />
 
   return <DemoContext.Provider value={{
     state, overview, repository, commit, period, setPeriod, today,
