@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react"
 import {
-  AlertTriangle, CalendarRange, Check, Copy, Database, Maximize2, Minimize2,
-  Package, PhoneCall, PhoneOff, RotateCcw, Send, Sparkles, TrendingUp, UsersRound, X,
+  AlertTriangle, CalendarClock, CalendarRange, Check, ClipboardList, Copy, Database,
+  Maximize2, MessageSquareText, Minimize2, Package, PhoneCall, PhoneOff, RotateCcw,
+  Send, Sparkles, TrendingUp, UsersRound, X,
 } from "lucide-react"
 
 interface StarterPromptItem {
@@ -78,11 +79,55 @@ const OWNER_QUICK_CHIPS = [
   "Follow-up status overview",
 ]
 
-const STAFF_STARTER_PROMPTS = [
-  "Which customers are overdue after the 7-day grace period?",
-  "Any callbacks due today or overdue?",
-  "Show recent customers missing mobile numbers",
-  "Draft a polite WhatsApp follow-up message",
+const STAFF_STARTER_ITEMS: StarterPromptItem[] = [
+  {
+    label: "Overdue Follow-ups",
+    description: "Past the fixed 7-day grace period",
+    prompt: "Which recurring customers are overdue after the fixed 7-day grace period? Include mobile numbers, last purchase date, expected date, grace end date, and overdue days.",
+    icon: AlertTriangle,
+    tone: "amber",
+  },
+  {
+    label: "Callbacks Due Today",
+    description: "Today's & overdue scheduled callbacks",
+    prompt: "Show all callbacks due today and any overdue callbacks with customer names, mobile numbers, staff name, and last response.",
+    icon: CalendarClock,
+    tone: "blue",
+  },
+  {
+    label: "Quotation & Order",
+    description: "Open quotation & order follow-ups",
+    prompt: "List active quotation required, quotation sent, and order expected follow-ups with customer contact numbers and last contact dates.",
+    icon: ClipboardList,
+    tone: "violet",
+  },
+  {
+    label: "Missing Phone Numbers",
+    description: "Recent customers without contacts",
+    prompt: "Show recent customers who are missing mobile numbers so I can collect and update their contacts.",
+    icon: PhoneOff,
+    tone: "red",
+  },
+  {
+    label: "Follow-up Overview",
+    description: "Queue counts, staff & methods",
+    prompt: "Give me a follow-up overview with task counts by status, callbacks, marketer breakdown, and communication methods.",
+    icon: PhoneCall,
+    tone: "green",
+  },
+  {
+    label: "Draft WhatsApp Message",
+    description: "Polite reorder & check-in template",
+    prompt: "Draft a polite WhatsApp follow-up message for a recurring customer to check if they need office supplies or a quotation.",
+    icon: MessageSquareText,
+    tone: "cyan",
+  },
+]
+
+const STAFF_QUICK_CHIPS = [
+  "Upcoming scheduled callbacks",
+  "Recent follow-up history",
+  "Customers with wrong number",
 ]
 
 interface AiChatConfig {
@@ -548,13 +593,15 @@ export function StaffAiChat() {
     title: "Follow-up AI Assistant",
     subtitle: "Staff-only · Follow-ups & contacts",
     welcomeTitle: "Follow-up help, fast",
-    welcomeDetail: "Check overdue recurring customers (7-day grace), callbacks, contacts, conversation history, or draft follow-up messages. No sales or pricing data.",
+    welcomeDetail: "Pick a starting task below, or ask about any customer's contact, 7-day grace cycle, or conversation history. No sales or pricing data.",
     placeholder: "Ask about callbacks, overdue follow-ups, contacts…",
     openLabel: "Open Follow-up AI Assistant",
     closeLabel: "Close Follow-up AI Assistant",
     fabTitle: "Follow-up AI Assistant (Staff only)",
     loadingLabel: "Checking follow-up records…",
-    starterPrompts: STAFF_STARTER_PROMPTS,
+    starterPrompts: [],
+    starterItems: STAFF_STARTER_ITEMS,
+    quickChips: STAFF_QUICK_CHIPS,
     variant: "staff",
   }} />
 }
