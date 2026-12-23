@@ -5,6 +5,12 @@
       "maxDuration": 60
     }
   },
+  "crons": [
+    {
+      "path": "/__ob/api/cron/daily-follow-ups",
+      "schedule": "30 3 * * *"
+    }
+  ],
   "rewrites": [
     { "source": "/__ob/api/:path*", "destination": "/api/index?path=/:path*" },
     { "source": "/api/:path*", "destination": "/api/index?path=/:path*" },

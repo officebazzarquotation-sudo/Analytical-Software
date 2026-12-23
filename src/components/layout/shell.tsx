@@ -6,6 +6,7 @@ import { notifications } from "@/services/selectors"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { OwnerAiChat, StaffAiChat } from "@/components/ai/owner-ai-chat"
+import { markUserNotificationsReadApi } from "@/repositories/neon-repository"
 
 const modules = [
   { to: "/", name: "Dashboard", icon: LayoutDashboard },
@@ -18,11 +19,14 @@ const modules = [
 ]
 
 function NotificationPanel() {
-  const { state, overview, repository, commit, today } = useDemo()
+  const { state, overview, repository, commit, today, authMode } = useDemo()
   const [open, setOpen] = useState(false)
   const [error, setError] = useState("")
+  const personal = state.userNotifications ?? []
+  const personalUnread = personal.filter(n => !n.readAt)
   const items = notifications(state, overview, today)
   const unread = items.filter(item => !state.readNotifications.includes(item.id))
+  const totalUnread = unread.length + personalUnread.length
   const icons = { purchase: PhoneCall, today: CalendarClock, callback: CalendarClock, import: FileSpreadsheet, sales: FileSpreadsheet }
 
   async function markRead(ids: string[]) {
@@ -31,20 +35,52 @@ function NotificationPanel() {
     catch (problem) { setError(messageOf(problem)) }
   }
 
+  async function markAll() {
+    setError("")
+    try {
+      if (authMode === "neon" && personalUnread.length > 0) {
+        await markUserNotificationsReadApi(personalUnread.map(n => n.id))
+        commit({
+          ...state,
+          userNotifications: personal.map(n => ({ ...n, readAt: n.readAt ?? new Date().toISOString() })),
+        })
+      }
+      if (unread.length > 0) commit(await repository.markNotificationsRead(unread.map(item => item.id)))
+    } catch (problem) { setError(messageOf(problem)) }
+  }
+
   return <Popover open={open} onOpenChange={setOpen}>
     <PopoverTrigger asChild>
-      <Button variant="ghost" size="icon" className="notification-trigger" aria-label={"Notifications" + (unread.length ? ", " + unread.length + " unread" : "")}>
-        <Bell size={19} />{unread.length > 0 && <i aria-hidden="true" />}
+      <Button variant="ghost" size="icon" className="notification-trigger" aria-label={"Notifications" + (totalUnread ? ", " + totalUnread + " unread" : "")}>
+        <Bell size={19} />{totalUnread > 0 && <i aria-hidden="true" />}
       </Button>
     </PopoverTrigger>
     <PopoverContent align="end" sideOffset={10} className="notice-popover">
       <div className="notice-heading">
         <strong>Notifications</strong>
-        {unread.length > 0 && <Button variant="ghost" size="sm" onClick={() => void markRead(unread.map(item => item.id))}><Check /> Mark all as read</Button>}
+        {totalUnread > 0 && <Button variant="ghost" size="sm" onClick={() => void markAll()}><Check /> Mark all as read</Button>}
       </div>
       {error && <p role="alert" className="field-error notice-error">{error}</p>}
-      {items.length === 0 && <p className="notice-empty">You’re all caught up.</p>}
+      {items.length === 0 && personal.length === 0 && <p className="notice-empty">You’re all caught up.</p>}
       <ul className="notice-list">
+        {personal.map(n => {
+          const isUnread = !n.readAt
+          return <li key={n.id} className={isUnread ? "unread" : undefined}>
+            <Link to={n.targetUrl || "/follow-ups"} onClick={() => {
+              setOpen(false)
+              if (isUnread) {
+                void markUserNotificationsReadApi([n.id]).then(() => commit({
+                  ...state,
+                  userNotifications: personal.map(x => x.id === n.id ? { ...x, readAt: new Date().toISOString() } : x),
+                })).catch(() => {})
+              }
+            }}>
+              <span className="notice-icon"><Bell size={16} /></span>
+              <span><strong>{n.title}</strong><small>{n.detail}</small></span>
+              {isUnread && <i aria-label="Unread" />}
+            </Link>
+          </li>
+        })}
         {items.map(item => {
           const Icon = icons[item.kind]
           const isUnread = !state.readNotifications.includes(item.id)

@@ -17,6 +17,7 @@ import { applyWorkbook, planWorkbook } from "../src/services/workbook-import"
 import type { MobileEdit } from "../src/repositories/demo-repository"
 import { customerOverview } from "../src/services/selectors"
 import type { UserRole } from "./auth"
+import { reassessAfterInvoiceImport } from "./automation-engine"
 
 type Sql = NeonQueryFunction<false, false>
 
@@ -49,7 +50,7 @@ function mapFollowUp(row: {
   authenticated_account?: string | null; outcome?: FollowUpOutcome | null;
   customer_requirements?: string | null; next_time?: string | null; next_action?: string | null;
   priority?: PriorityLevel | null; previous_status?: FollowUpEvent["status"] | null;
-  system_generated?: boolean | null;
+  system_generated?: boolean | null; credited_user_id?: string | null;
 }): FollowUpEvent {
   return {
     id: row.id,
@@ -73,11 +74,13 @@ function mapFollowUp(row: {
     priority: row.priority ?? undefined,
     previousStatus: row.previous_status ?? undefined,
     systemGenerated: Boolean(row.system_generated),
+    creditedUserId: row.credited_user_id ?? undefined,
   }
 }
 
 function mapMetaRow(row: {
   customer_id: string; assigned_to: string | null; assigned_at: string | null; assigned_by: string | null;
+  owner_user_id?: string | null; assigned_user_id?: string | null; owner_assigned_at?: string | null;
   priority_override: PriorityLevel | null; verification_status: VerificationStatus;
   verification_notes: string | null; prospect_reason: ProspectReason | null;
   contact_suspended_until: string | null; auto_followup_disabled: boolean; updated_at: string | null;
@@ -87,6 +90,9 @@ function mapMetaRow(row: {
     assignedTo: row.assigned_to ?? null,
     assignedAt: row.assigned_at ?? null,
     assignedBy: row.assigned_by ?? null,
+    ownerUserId: row.owner_user_id ?? null,
+    assignedUserId: row.assigned_user_id ?? null,
+    ownerAssignedAt: row.owner_assigned_at ?? null,
     priorityOverride: row.priority_override ?? null,
     verificationStatus: row.verification_status ?? "unverified",
     verificationNotes: row.verification_notes ?? "",
@@ -150,7 +156,7 @@ const FOLLOW_UP_SELECT = `
          response, remarks, next_date::text AS next_date, status, reason_ids,
          created_at::text AS created_at,
          authenticated_account, outcome, customer_requirements, next_time,
-         next_action, priority, previous_status, system_generated
+         next_action, priority, previous_status, system_generated, credited_user_id
     FROM follow_up_events
 `
 
@@ -304,6 +310,7 @@ export async function loadBootstrapState(sql: Sql, role: UserRole) {
     safeQuery<Parameters<typeof mapMetaRow>[0]>(
       sql,
       `SELECT customer_id, assigned_to, assigned_at::text AS assigned_at, assigned_by,
+              owner_user_id, assigned_user_id, owner_assigned_at::text AS owner_assigned_at,
               priority_override, verification_status, verification_notes, prospect_reason,
               contact_suspended_until::text AS contact_suspended_until, auto_followup_disabled,
               updated_at::text AS updated_at
@@ -572,6 +579,7 @@ export async function loadWorkspaceState(sql: Sql, role: UserRole): Promise<Demo
     safeQuery<Parameters<typeof mapMetaRow>[0]>(
       sql,
       `SELECT customer_id, assigned_to, assigned_at::text AS assigned_at, assigned_by,
+              owner_user_id, assigned_user_id, owner_assigned_at::text AS owner_assigned_at,
               priority_override, verification_status, verification_notes, prospect_reason,
               contact_suspended_until::text AS contact_suspended_until, auto_followup_disabled,
               updated_at::text AS updated_at
@@ -805,6 +813,7 @@ export async function saveCustomerMobilesDb(sql: Sql, customerId: string, edit: 
 
 export interface FollowUpV2Extra {
   actorAccount?: string
+  creditedUserId?: string | null
   outcome?: FollowUpOutcome
   customerRequirements?: string
   nextTime?: string
@@ -1533,6 +1542,7 @@ export async function applyWorkbookToNeon(
   // close unrelated scheduled callbacks, complaints, or requirements.
   if (newInvoices.length > 0) {
     const affectedIds = [...new Set(newInvoices.map(inv => inv.customerId))]
+    await reassessAfterInvoiceImport(sql, affectedIds, userId).catch(() => {})
     const prevInvoiceCustomers = new Set(current.invoices.map(inv => inv.customerId))
     for (const cid of affectedIds.slice(0, 500)) {
       const wasProspect = !prevInvoiceCustomers.has(cid)

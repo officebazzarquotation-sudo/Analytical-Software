@@ -9,7 +9,7 @@ var __export = (target, all) => {
 import { URL as URL3 } from "node:url";
 
 // server/neon-api.ts
-import { randomUUID as randomUUID3 } from "node:crypto";
+import { randomUUID as randomUUID5 } from "node:crypto";
 import { URL as URL2 } from "node:url";
 import { gzipSync } from "node:zlib";
 import { neon } from "@neondatabase/serverless";
@@ -19772,6 +19772,10 @@ function daysBetween(from, to) {
 function formatDays(days) {
   return days + (days === 1 ? " day" : " days");
 }
+function financialYear(value2) {
+  const date5 = toDay(value2);
+  return date5.getUTCFullYear() - Number(date5.getUTCMonth() < 3);
+}
 function fyLabel(year) {
   return "FY " + year + "\u2013" + String(year + 1).slice(-2);
 }
@@ -20275,7 +20279,7 @@ async function countUsers(sql) {
 }
 
 // server/neon-db.ts
-import { createHash as createHash2, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash2, randomUUID as randomUUID3 } from "node:crypto";
 
 // src/domain/types.ts
 var GROUPS = ["A\u2013D", "E\u2013J", "K\u2013R", "S\u2013Z", "Other"];
@@ -20330,6 +20334,7 @@ var VERIFICATION_STATUSES = [
   "do_not_contact"
 ];
 var PRIORITY_LEVELS = ["P1", "P2", "P3", "P4", "P5"];
+var AVAILABILITY_STATUSES = ["available", "unavailable", "on_leave", "excluded"];
 
 // src/domain/follow-ups/workflow.ts
 var operationalTabs = [
@@ -20560,6 +20565,33 @@ function mapOutcomeToLegacyResponse(outcome) {
       return "Complaint";
     case "Invalid Contact Number":
       return "Wrong number";
+    case "Other":
+    default:
+      return "Other";
+  }
+}
+function mapLegacyResponseToOutcome(response) {
+  switch (response) {
+    case "No response":
+      return "No Response";
+    case "Awaiting response":
+      return "Call Back Later";
+    case "Sufficient stock":
+      return "No Current Requirement";
+    case "Requirement expected":
+      return "Requirement Received";
+    case "Quotation required":
+      return "Quotation Requested";
+    case "Quotation sent":
+      return "Quotation Sent";
+    case "Order expected":
+      return "Order Expected";
+    case "No requirement":
+      return "No Current Requirement";
+    case "Complaint":
+      return "Complaint Received";
+    case "Wrong number":
+      return "Invalid Contact Number";
     case "Other":
     default:
       return "Other";
@@ -20938,6 +20970,1026 @@ function customerOverview(state, today) {
   });
 }
 
+// server/automation-engine.ts
+import { randomUUID as randomUUID2 } from "node:crypto";
+
+// src/domain/follow-ups/automation.ts
+function isWorkingDayIst(dateStr, workingDays = [1, 2, 3, 4, 5, 6], holidays = []) {
+  const dow = toDay(dateStr).getUTCDay();
+  if (!workingDays.includes(dow)) return false;
+  if (holidays.includes(dateStr)) return false;
+  return true;
+}
+function computeDeterministicQuotas(target, weights, overrides) {
+  const safeTarget = Math.max(0, Math.trunc(target));
+  if (safeTarget === 0) return { recurring: 0, reactivation: 0, development: 0 };
+  if (overrides && typeof overrides.recurring === "number" && typeof overrides.reactivation === "number" && typeof overrides.development === "number") {
+    const sum = overrides.recurring + overrides.reactivation + overrides.development;
+    if (sum === safeTarget) {
+      return {
+        recurring: Math.max(0, Math.trunc(overrides.recurring)),
+        reactivation: Math.max(0, Math.trunc(overrides.reactivation)),
+        development: Math.max(0, Math.trunc(overrides.development))
+      };
+    }
+    if (sum > 0) {
+      return scaleLargestRemainder(safeTarget, {
+        recurring: Math.max(0, overrides.recurring),
+        reactivation: Math.max(0, overrides.reactivation),
+        development: Math.max(0, overrides.development)
+      });
+    }
+  }
+  return scaleLargestRemainder(safeTarget, weights);
+}
+function scaleLargestRemainder(target, weights) {
+  const keys = ["recurring", "reactivation", "development"];
+  const totalWeight = weights.recurring + weights.reactivation + weights.development;
+  if (totalWeight <= 0) {
+    const base = Math.floor(target / 3);
+    const rem = target - base * 3;
+    return {
+      recurring: base + (rem >= 1 ? 1 : 0),
+      reactivation: base + (rem >= 2 ? 1 : 0),
+      development: base
+    };
+  }
+  const raw = keys.map((key2) => {
+    const exact = weights[key2] / totalWeight * target;
+    const floored = Math.floor(exact);
+    return { key: key2, floored, remainder: exact - floored };
+  });
+  let remaining = target - raw.reduce((s, r) => s + r.floored, 0);
+  raw.sort((a, b) => b.remainder - a.remainder || keys.indexOf(a.key) - keys.indexOf(b.key));
+  for (let i = 0; i < raw.length && remaining > 0; i++) {
+    raw[i].floored += 1;
+    remaining--;
+  }
+  const out = { recurring: 0, reactivation: 0, development: 0 };
+  for (const r of raw) out[r.key] = r.floored;
+  return out;
+}
+function isEligibleAutomationStaff(member) {
+  return member.role === "staff" && member.active && member.automationEnabled && member.availabilityStatus === "available" && member.dailyTaskTarget > 0;
+}
+function taskCompletedOnDateIst(task, dateIst) {
+  if (task.status !== "Completed") return false;
+  if (task.completedAt) {
+    const d = new Date(task.completedAt);
+    if (!Number.isNaN(d.valueOf()) && kolkataDate(d) === dateIst) return true;
+  }
+  if (task.updatedAt) {
+    const d = new Date(task.updatedAt);
+    if (!Number.isNaN(d.valueOf()) && kolkataDate(d) === dateIst) return true;
+  }
+  return false;
+}
+function isTaskActionableOnDate(task, today) {
+  if (task.status === "Completed") return false;
+  if (task.status === "Scheduled" && task.nextDate && task.nextDate > today) return false;
+  if (task.dueDate && task.dueDate > today && task.status === "Scheduled") return false;
+  return true;
+}
+function bucketForTaskCategory(category) {
+  if (category === "callback" || category === "complaint" || category === "requirement" || category === "quotation") {
+    return "urgent";
+  }
+  if (category === "recurring") return "recurring";
+  if (category === "reactivation") return "reactivation";
+  return "development";
+}
+function buildStaffCapacityStates(staff, tasks, config2, today) {
+  const weights = {
+    recurring: config2.allocationRecurring,
+    reactivation: config2.allocationReactivation,
+    development: config2.allocationDevelopment
+  };
+  const states = /* @__PURE__ */ new Map();
+  for (const user of staff) {
+    if (user.role !== "staff") continue;
+    const quotas = computeDeterministicQuotas(user.dailyTaskTarget, weights, {
+      recurring: user.allocationRecurring,
+      reactivation: user.allocationReactivation,
+      development: user.allocationDevelopment
+    });
+    states.set(user.id, {
+      user,
+      quotas,
+      carriedForwardIds: /* @__PURE__ */ new Set(),
+      existingActionableIds: /* @__PURE__ */ new Set(),
+      dueCallbackIds: /* @__PURE__ */ new Set(),
+      completedTodayIds: /* @__PURE__ */ new Set(),
+      assignedTodayCount: 0,
+      workloadCount: 0,
+      remainingCapacity: user.dailyTaskTarget,
+      assignedByBucket: { urgent: 0, recurring: 0, reactivation: 0, development: 0 },
+      newlyAssigned: [],
+      newlyAssignedUrgentTemp: []
+    });
+  }
+  for (const task of tasks) {
+    const uid = task.assignedUserId;
+    if (!uid) continue;
+    const s = states.get(uid);
+    if (!s) continue;
+    const doneToday = taskCompletedOnDateIst(task, today);
+    if (doneToday) {
+      s.completedTodayIds.add(task.id);
+    }
+    if (task.assignedDate === today) {
+      s.assignedTodayCount++;
+    }
+    if (isTaskActionableOnDate(task, today)) {
+      s.existingActionableIds.add(task.id);
+      const isCarried = Boolean(
+        task.dueDate && task.dueDate < today || task.assignedDate && task.assignedDate < today
+      );
+      if (isCarried) s.carriedForwardIds.add(task.id);
+      if (task.nextDate && task.nextDate <= today) s.dueCallbackIds.add(task.id);
+      s.assignedByBucket[bucketForTaskCategory(task.category)]++;
+    }
+  }
+  for (const s of states.values()) {
+    const counted = /* @__PURE__ */ new Set([...s.existingActionableIds, ...s.completedTodayIds]);
+    s.workloadCount = counted.size;
+    s.remainingCapacity = Math.max(0, s.user.dailyTaskTarget - s.workloadCount);
+  }
+  return states;
+}
+function priorityRank(p) {
+  return { P1: 1, P2: 2, P3: 3, P4: 4, P5: 5 }[p];
+}
+function planDailyAutomationRun(input2) {
+  const { today, config: config2, staff, existingTasks, metaMap, candidates, force = false } = input2;
+  const workingDays = config2.workingDays ?? [1, 2, 3, 4, 5, 6];
+  const holidays = config2.holidays ?? [];
+  const skipReasons = {};
+  const bumpSkip = (reason) => {
+    skipReasons[reason] = (skipReasons[reason] ?? 0) + 1;
+  };
+  const unavailableStaff = staff.filter((m) => m.role === "staff" && m.automationEnabled && m.active && m.availabilityStatus !== "available").map((m) => m.name);
+  if (!force) {
+    if (config2.automationEnabled === false) {
+      return emptyPlan(today, "Automation is paused by Owner.", skipReasons, unavailableStaff);
+    }
+    if (!isWorkingDayIst(today, workingDays, holidays)) {
+      const isHol = holidays.includes(today);
+      return emptyPlan(today, isHol ? `Holiday (${today})` : "Non-working day", skipReasons, unavailableStaff);
+    }
+  }
+  const states = buildStaffCapacityStates(staff, existingTasks, config2, today);
+  const eligibleStaff = staff.filter(isEligibleAutomationStaff);
+  const eligibleUserIds = new Set(eligibleStaff.map((m) => m.id));
+  const carryForwards = [];
+  if (config2.autoCarryForwardEnabled !== false) {
+    for (const task of existingTasks) {
+      if (!isTaskActionableOnDate(task, today)) continue;
+      const duePast = Boolean(task.dueDate && task.dueDate < today);
+      const assignedPast = Boolean(task.assignedDate && task.assignedDate < today);
+      if (!duePast && !assignedPast) continue;
+      if (task.lastCarriedForwardDate === today) continue;
+      carryForwards.push({
+        taskId: task.id,
+        customerId: task.customerId,
+        assignedUserId: task.assignedUserId,
+        originalDueDate: task.originalDueDate ?? task.dueDate ?? task.assignedDate,
+        carryForwardCount: task.carryForwardCount + 1,
+        priority: task.priority ?? "P3"
+      });
+    }
+  }
+  const openPurposeKeys = /* @__PURE__ */ new Set();
+  const openCustomers = /* @__PURE__ */ new Set();
+  for (const task of existingTasks) {
+    if (task.status !== "Completed") {
+      if (task.taskPurpose) openPurposeKeys.add(`${task.customerId}::${task.taskPurpose}`);
+      openCustomers.add(task.customerId);
+    }
+  }
+  const freshCandidates = candidates.filter((c) => {
+    const key2 = `${c.customerId}::${c.taskPurpose}`;
+    if (openPurposeKeys.has(key2)) {
+      bumpSkip("duplicate_open_task");
+      return false;
+    }
+    return true;
+  });
+  const sorted = [...freshCandidates].sort(
+    (a, b) => priorityRank(a.priority) - priorityRank(b.priority) || b.priorityScore - a.priorityScore || b.waitingDays - a.waitingDays || a.customerName.localeCompare(b.customerName)
+  );
+  const assignments = [];
+  const backlog = [];
+  const assignedCustomersInRun = /* @__PURE__ */ new Set();
+  const pickBestAvailable = (bucket, respectQuota, allowOverCapacity) => {
+    let best = null;
+    let bestKey = Number.POSITIVE_INFINITY;
+    for (const member of eligibleStaff) {
+      const s = states.get(member.id);
+      if (!allowOverCapacity && s.remainingCapacity <= 0) continue;
+      if (respectQuota && bucket !== "urgent") {
+        const cap = s.quotas[bucket];
+        if (s.assignedByBucket[bucket] >= cap) continue;
+      }
+      const ratio = s.user.dailyTaskTarget > 0 ? s.workloadCount / s.user.dailyTaskTarget : 1;
+      const bucketCount = s.assignedByBucket[bucket];
+      const score = config2.workloadBalancingEnabled !== false ? ratio * 1e3 + bucketCount * 10 + s.workloadCount : bucketCount * 10 + s.workloadCount;
+      if (score < bestKey) {
+        bestKey = score;
+        best = s;
+      }
+    }
+    return best;
+  };
+  const recordPick = (cand, target, isTemp, permanentOwnerId) => {
+    target.assignedByBucket[cand.bucket]++;
+    target.workloadCount++;
+    target.remainingCapacity = Math.max(0, target.user.dailyTaskTarget - target.workloadCount);
+    target.newlyAssigned.push(cand);
+    if (isTemp) target.newlyAssignedUrgentTemp.push(cand);
+    assignedCustomersInRun.add(cand.customerId);
+    assignments.push({
+      candidate: cand,
+      assignedUserId: target.user.id,
+      assignedUserName: target.user.name,
+      isTemporaryReassignment: isTemp,
+      preserveOwnerUserId: permanentOwnerId,
+      setNewOwnerUserId: permanentOwnerId ? null : target.user.id
+    });
+  };
+  if (config2.autoAssignEnabled === false) {
+    for (const cand of sorted) {
+      backlog.push({ candidate: cand, reason: "auto_assign_disabled" });
+      bumpSkip("auto_assign_disabled");
+    }
+  } else {
+    for (const cand of sorted) {
+      if (assignedCustomersInRun.has(cand.customerId)) {
+        bumpSkip("already_assigned_same_run");
+        continue;
+      }
+      const meta3 = metaMap[cand.customerId];
+      const ownerId = cand.ownerUserId ?? meta3?.ownerUserId ?? null;
+      const isUrgent = cand.priority === "P1" || cand.bucket === "urgent";
+      if (config2.ownershipPreferenceEnabled !== false && ownerId) {
+        const ownerState = states.get(ownerId);
+        if (ownerState && eligibleUserIds.has(ownerId)) {
+          if (isUrgent || ownerState.remainingCapacity > 0) {
+            recordPick(cand, ownerState, false, ownerId);
+            continue;
+          }
+          backlog.push({ candidate: cand, reason: "owner_at_capacity" });
+          bumpSkip("owner_at_capacity");
+          continue;
+        }
+        if (isUrgent) {
+          const temp = pickBestAvailable(cand.bucket, false, false) ?? pickBestAvailable(cand.bucket, false, true);
+          if (temp) {
+            recordPick(cand, temp, true, ownerId);
+            continue;
+          }
+        }
+        backlog.push({ candidate: cand, reason: "owner_unavailable" });
+        bumpSkip("owner_unavailable");
+        continue;
+      }
+      let target = pickBestAvailable(cand.bucket, true, false);
+      if (!target) target = pickBestAvailable(cand.bucket, false, false);
+      if (!target && isUrgent) target = pickBestAvailable(cand.bucket, false, true);
+      if (!target) {
+        backlog.push({ candidate: cand, reason: eligibleStaff.length === 0 ? "no_available_staff" : "team_at_capacity" });
+        bumpSkip(eligibleStaff.length === 0 ? "no_available_staff" : "team_at_capacity");
+        continue;
+      }
+      recordPick(cand, target, false, null);
+    }
+  }
+  const staffBreakdown = {};
+  const overloadedStaff = [];
+  for (const [uid, s] of states.entries()) {
+    const byCategory = {};
+    for (const c of s.newlyAssigned) {
+      byCategory[c.category] = (byCategory[c.category] ?? 0) + 1;
+    }
+    staffBreakdown[uid] = {
+      userId: uid,
+      name: s.user.name,
+      target: s.user.dailyTaskTarget,
+      carriedForward: s.carriedForwardIds.size,
+      completedToday: s.completedTodayIds.size,
+      assignedNew: s.newlyAssigned.length,
+      remainingCapacity: s.remainingCapacity,
+      byCategory
+    };
+    if (s.user.dailyTaskTarget > 0 && s.workloadCount > s.user.dailyTaskTarget) {
+      overloadedStaff.push(s.user.name);
+    }
+  }
+  const unassignedUrgent = backlog.filter((b) => b.candidate.priority === "P1").length;
+  return {
+    runDateIst: today,
+    skippedReason: null,
+    eligibleCount: freshCandidates.length,
+    carryForwards,
+    assignments,
+    backlog,
+    skipReasons,
+    staffBreakdown,
+    alerts: {
+      unassignedUrgent,
+      overloadedStaff,
+      unavailableStaff
+    }
+  };
+}
+function emptyPlan(runDateIst, skippedReason, skipReasons, unavailableStaff) {
+  return {
+    runDateIst,
+    skippedReason,
+    eligibleCount: 0,
+    carryForwards: [],
+    assignments: [],
+    backlog: [],
+    skipReasons,
+    staffBreakdown: {},
+    alerts: { unassignedUrgent: 0, overloadedStaff: [], unavailableStaff }
+  };
+}
+
+// server/automation-engine.ts
+function mapStaffMember(row) {
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    email: String(row.email ?? ""),
+    role: row.role === "owner" ? "owner" : "staff",
+    active: Boolean(row.active),
+    dailyTaskTarget: Number(row.daily_task_target ?? 0),
+    automationEnabled: Boolean(row.automation_enabled),
+    availabilityStatus: row.availability_status ?? "available",
+    allocationRecurring: row.allocation_recurring === null || row.allocation_recurring === void 0 ? null : Number(row.allocation_recurring),
+    allocationReactivation: row.allocation_reactivation === null || row.allocation_reactivation === void 0 ? null : Number(row.allocation_reactivation),
+    allocationDevelopment: row.allocation_development === null || row.allocation_development === void 0 ? null : Number(row.allocation_development)
+  };
+}
+function mapAutoTask(row) {
+  return {
+    id: String(row.id),
+    customerId: String(row.customer_id),
+    status: row.status,
+    purchaseDate: row.purchase_date ? String(row.purchase_date) : null,
+    reasonIds: Array.isArray(row.reason_ids) ? row.reason_ids : [],
+    latestEventId: row.latest_event_id ? String(row.latest_event_id) : null,
+    nextDate: row.next_date ? String(row.next_date) : null,
+    taskPurpose: row.task_purpose ? String(row.task_purpose) : null,
+    assignedUserId: row.assigned_user_id ? String(row.assigned_user_id) : null,
+    ownerUserId: row.owner_user_id ? String(row.owner_user_id) : null,
+    isTemporaryReassignment: Boolean(row.is_temporary_reassignment),
+    dueDate: row.due_date ? String(row.due_date) : null,
+    assignedDate: row.assigned_date ? String(row.assigned_date) : null,
+    originalDueDate: row.original_due_date ? String(row.original_due_date) : null,
+    carryForwardCount: Number(row.carry_forward_count ?? 0),
+    lastCarriedForwardDate: row.last_carried_forward_date ? String(row.last_carried_forward_date) : null,
+    priority: row.priority ?? null,
+    category: row.category ? String(row.category) : null,
+    reasonSummary: String(row.reason_summary ?? ""),
+    nextAction: String(row.next_action ?? ""),
+    source: row.source ?? "manual",
+    completedAt: row.completed_at ? String(row.completed_at) : null,
+    completedByUserId: row.completed_by_user_id ? String(row.completed_by_user_id) : null,
+    updatedAt: row.updated_at ? String(row.updated_at) : null
+  };
+}
+function mapAutomationRun(row) {
+  return {
+    id: String(row.id),
+    runDateIst: String(row.run_date_ist),
+    triggerType: row.trigger_type,
+    initiatedByUserId: row.initiated_by_user_id ? String(row.initiated_by_user_id) : null,
+    initiatedByLabel: String(row.initiated_by_label ?? "system"),
+    status: row.status,
+    startedAt: String(row.started_at),
+    finishedAt: row.finished_at ? String(row.finished_at) : null,
+    durationMs: row.duration_ms === null || row.duration_ms === void 0 ? null : Number(row.duration_ms),
+    customersEvaluated: Number(row.customers_evaluated ?? 0),
+    eligibleTasks: Number(row.eligible_tasks ?? 0),
+    newTasksGenerated: Number(row.new_tasks_generated ?? 0),
+    tasksCarriedForward: Number(row.tasks_carried_forward ?? 0),
+    tasksAssigned: Number(row.tasks_assigned ?? 0),
+    tasksSkipped: Number(row.tasks_skipped ?? 0),
+    staffBreakdown: row.staff_breakdown ?? {},
+    skipReasons: row.skip_reasons ?? {},
+    errorMessage: row.error_message ? String(row.error_message) : null
+  };
+}
+async function loadAutomationConfig(sql) {
+  const rows = await sql.query(`SELECT * FROM follow_up_v2_config WHERE id = 1`);
+  const row = rows[0];
+  if (!row) return DEFAULT_V2_CONFIG;
+  const base = normalizeV2Config({
+    dailyTarget: Number(row.daily_target ?? 20),
+    allocationRecurring: Number(row.allocation_recurring ?? 10),
+    allocationReactivation: Number(row.allocation_reactivation ?? 5),
+    allocationDevelopment: Number(row.allocation_development ?? 5),
+    repeatIntervalsDays: row.repeat_intervals_days,
+    defaultRepeatIntervalDays: Number(row.default_repeat_interval_days ?? 30),
+    workingDays: row.working_days,
+    outcomeRules: row.outcome_rules,
+    updatedAt: row.updated_at ? String(row.updated_at) : null
+  });
+  return {
+    ...base,
+    automationEnabled: row.automation_enabled === void 0 ? true : Boolean(row.automation_enabled),
+    executionTimeIst: row.execution_time_ist ? String(row.execution_time_ist) : "09:00",
+    holidays: Array.isArray(row.holidays) ? row.holidays : [],
+    autoAssignEnabled: row.auto_assign_enabled === void 0 ? true : Boolean(row.auto_assign_enabled),
+    autoCarryForwardEnabled: row.auto_carry_forward_enabled === void 0 ? true : Boolean(row.auto_carry_forward_enabled),
+    ownershipPreferenceEnabled: row.ownership_preference_enabled === void 0 ? true : Boolean(row.ownership_preference_enabled),
+    workloadBalancingEnabled: row.workload_balancing_enabled === void 0 ? true : Boolean(row.workload_balancing_enabled),
+    importReassessmentEnabled: row.import_reassessment_enabled === void 0 ? true : Boolean(row.import_reassessment_enabled),
+    lastSuccessfulRunAt: row.last_successful_run_at ? String(row.last_successful_run_at) : null,
+    lastFailedRunAt: row.last_failed_run_at ? String(row.last_failed_run_at) : null,
+    lastRunDateIst: row.last_run_date_ist ? String(row.last_run_date_ist) : null
+  };
+}
+async function createNotification(sql, params) {
+  await sql.query(
+    `INSERT INTO user_notifications (id, recipient_user_id, dedupe_key, kind, title, detail, target_url)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     ON CONFLICT (dedupe_key) DO NOTHING`,
+    [
+      "notif-" + randomUUID2(),
+      params.recipientUserId,
+      params.dedupeKey,
+      params.kind,
+      params.title,
+      params.detail,
+      params.targetUrl ?? "/follow-ups"
+    ]
+  );
+}
+function addDaysIso(iso, days) {
+  return new Date(Date.parse(iso + "T00:00:00Z") + days * 864e5).toISOString().slice(0, 10);
+}
+async function buildEligibleCandidates(sql, config2, today) {
+  const [covRows, custInvRows, metaRows, latestEventRows] = await Promise.all([
+    sql.query(`SELECT coverage_start::text AS start, covered_through::text AS through FROM report_coverage WHERE report_type = 'invoice'`),
+    sql.query(`
+      SELECT c.id, c.name, c.mobile_numbers,
+             COALESCE(array_agg(DISTINCT i.bill_date::text ORDER BY i.bill_date::text) FILTER (WHERE i.bill_date IS NOT NULL), ARRAY[]::text[]) AS bill_dates,
+             COALESCE(sum(i.bill_amount_paise), 0)::text AS net_paise
+        FROM customers c
+        LEFT JOIN invoices i ON i.customer_id = c.id AND i.bill_date <= $1::date
+       GROUP BY c.id, c.name, c.mobile_numbers
+    `, [today]),
+    sql.query(`
+      SELECT customer_id, assigned_to, assigned_at::text AS assigned_at, assigned_by,
+             owner_user_id, assigned_user_id, owner_assigned_at::text AS owner_assigned_at,
+             priority_override, verification_status, verification_notes, prospect_reason,
+             contact_suspended_until::text AS contact_suspended_until, auto_followup_disabled,
+             updated_at::text AS updated_at
+        FROM customer_follow_up_meta
+    `),
+    sql.query(`
+      SELECT DISTINCT ON (customer_id)
+             customer_id, response, outcome, status, next_date::text AS next_date,
+             contact_date::text AS contact_date, purchase_date::text AS purchase_date
+        FROM follow_up_events
+       ORDER BY customer_id, created_at DESC, id DESC
+    `)
+  ]);
+  const coveredThrough = covRows[0]?.through ? String(covRows[0].through) : today;
+  const asOf = coveredThrough < today ? coveredThrough : today;
+  const currentFy = financialYear(asOf);
+  const metaMap = {};
+  for (const r of metaRows) {
+    const cid = String(r.customer_id);
+    metaMap[cid] = {
+      customerId: cid,
+      assignedTo: r.assigned_to ? String(r.assigned_to) : null,
+      assignedAt: r.assigned_at ? String(r.assigned_at) : null,
+      assignedBy: r.assigned_by ? String(r.assigned_by) : null,
+      ownerUserId: r.owner_user_id ? String(r.owner_user_id) : null,
+      assignedUserId: r.assigned_user_id ? String(r.assigned_user_id) : null,
+      ownerAssignedAt: r.owner_assigned_at ? String(r.owner_assigned_at) : null,
+      priorityOverride: r.priority_override ?? null,
+      verificationStatus: r.verification_status ?? "unverified",
+      verificationNotes: String(r.verification_notes ?? ""),
+      prospectReason: r.prospect_reason ?? null,
+      contactSuspendedUntil: r.contact_suspended_until ? String(r.contact_suspended_until) : null,
+      autoFollowupDisabled: Boolean(r.auto_followup_disabled),
+      updatedAt: r.updated_at ? String(r.updated_at) : null
+    };
+  }
+  const latestEventByCust = /* @__PURE__ */ new Map();
+  for (const ev of latestEventRows) {
+    const rawResp = String(ev.response);
+    const outcome = ev.outcome ?? mapLegacyResponseToOutcome(rawResp);
+    latestEventByCust.set(String(ev.customer_id), {
+      response: rawResp,
+      outcome,
+      status: String(ev.status),
+      nextDate: ev.next_date ? String(ev.next_date) : null,
+      contactDate: String(ev.contact_date),
+      purchaseDate: ev.purchase_date ? String(ev.purchase_date) : null
+    });
+  }
+  const candidates = [];
+  const skipReasons = {};
+  const skip = (reason) => {
+    skipReasons[reason] = (skipReasons[reason] ?? 0) + 1;
+  };
+  const repeatThreshold = config2.defaultRepeatIntervalDays || config2.repeatIntervalsDays[0] || 30;
+  for (const row of custInvRows) {
+    const customerId = String(row.id);
+    const customerName = String(row.name);
+    const meta3 = metaMap[customerId];
+    const ev = latestEventByCust.get(customerId);
+    const dates = row.bill_dates ?? [];
+    const lastDate = dates.at(-1) ?? null;
+    const netPaise = Number(row.net_paise ?? 0);
+    const valueBoost = Math.min(250, Math.round(netPaise / 1e7));
+    const waitingDays = ev ? Math.max(0, daysBetween(ev.contactDate, today)) : 365;
+    if (meta3?.autoFollowupDisabled || meta3?.verificationStatus === "business_closed" || meta3?.verificationStatus === "do_not_contact") {
+      skip("suppressed_or_disabled");
+      continue;
+    }
+    if (meta3?.contactSuspendedUntil && meta3.contactSuspendedUntil >= today) {
+      skip("not_interested_suspended");
+      continue;
+    }
+    if (ev && ev.status !== "Completed") {
+      if (ev.nextDate && ev.nextDate < today) {
+        candidates.push({
+          customerId,
+          customerName,
+          taskPurpose: `callback:${ev.nextDate}`,
+          category: "callback",
+          bucket: "urgent",
+          priority: meta3?.priorityOverride ?? "P1",
+          priorityScore: 5400 + Math.min(200, daysBetween(ev.nextDate, today)) + valueBoost,
+          dueDate: ev.nextDate,
+          purchaseDate: lastDate,
+          reasonSummary: `Overdue callback (${ev.nextDate})`,
+          nextAction: "Call back immediately",
+          waitingDays,
+          ownerUserId: meta3?.ownerUserId ?? null
+        });
+        continue;
+      }
+      if (ev.outcome === "Complaint Received") {
+        candidates.push({
+          customerId,
+          customerName,
+          taskPurpose: `complaint:${ev.contactDate}`,
+          category: "complaint",
+          bucket: "urgent",
+          priority: meta3?.priorityOverride ?? "P1",
+          priorityScore: 5300 + waitingDays + valueBoost,
+          dueDate: today,
+          purchaseDate: lastDate,
+          reasonSummary: "Unresolved customer complaint",
+          nextAction: "Resolve customer complaint",
+          waitingDays,
+          ownerUserId: meta3?.ownerUserId ?? null
+        });
+        continue;
+      }
+      if (ev.outcome === "Requirement Received") {
+        candidates.push({
+          customerId,
+          customerName,
+          taskPurpose: `requirement:${ev.contactDate}`,
+          category: "requirement",
+          bucket: "urgent",
+          priority: meta3?.priorityOverride ?? "P1",
+          priorityScore: 5200 + waitingDays + valueBoost,
+          dueDate: today,
+          purchaseDate: lastDate,
+          reasonSummary: "Urgent customer requirement",
+          nextAction: "Process requirement",
+          waitingDays,
+          ownerUserId: meta3?.ownerUserId ?? null
+        });
+        continue;
+      }
+      if (ev.nextDate && ev.nextDate === today) {
+        candidates.push({
+          customerId,
+          customerName,
+          taskPurpose: `callback:${ev.nextDate}`,
+          category: "callback",
+          bucket: "urgent",
+          priority: meta3?.priorityOverride ?? "P2",
+          priorityScore: 4400 + valueBoost,
+          dueDate: today,
+          purchaseDate: lastDate,
+          reasonSummary: "Callback due today",
+          nextAction: "Call back today",
+          waitingDays,
+          ownerUserId: meta3?.ownerUserId ?? null
+        });
+        continue;
+      }
+      if (ev.outcome === "Quotation Requested" || ev.outcome === "Quotation Sent" || ev.outcome === "Order Expected") {
+        if (!ev.nextDate || ev.nextDate <= today) {
+          candidates.push({
+            customerId,
+            customerName,
+            taskPurpose: `quotation:${ev.contactDate}`,
+            category: "quotation",
+            bucket: "urgent",
+            priority: meta3?.priorityOverride ?? "P2",
+            priorityScore: 4250 + valueBoost,
+            dueDate: ev.nextDate ?? today,
+            purchaseDate: lastDate,
+            reasonSummary: `Pending ${ev.outcome.toLowerCase()}`,
+            nextAction: ev.outcome === "Quotation Requested" ? "Prepare & send quotation" : "Follow up quotation / order",
+            waitingDays,
+            ownerUserId: meta3?.ownerUserId ?? null
+          });
+          continue;
+        }
+      }
+      if (ev.nextDate && ev.nextDate > today) {
+        skip("future_callback_scheduled");
+        continue;
+      }
+    }
+    if (dates.length === 0) {
+      if (meta3?.verificationStatus === "verified") {
+        candidates.push({
+          customerId,
+          customerName,
+          taskPurpose: "prospect:verified",
+          category: "new_business",
+          bucket: "development",
+          priority: meta3.priorityOverride ?? "P5",
+          priorityScore: 1e3 + Math.min(100, waitingDays),
+          dueDate: today,
+          purchaseDate: null,
+          reasonSummary: meta3.prospectReason ?? "Product introduction",
+          nextAction: "Introduce company & catalogue",
+          waitingDays,
+          ownerUserId: meta3.ownerUserId ?? null
+        });
+      } else {
+        skip("unverified_prospect");
+      }
+      continue;
+    }
+    if (dates.length < 3 && lastDate) {
+      const daysSince = Math.max(0, daysBetween(lastDate, asOf));
+      if (daysSince >= repeatThreshold) {
+        candidates.push({
+          customerId,
+          customerName,
+          taskPurpose: `repeat:${lastDate}`,
+          category: "repeat_dev",
+          bucket: "development",
+          priority: meta3?.priorityOverride ?? "P4",
+          priorityScore: 2e3 + Math.min(180, daysSince) + valueBoost,
+          dueDate: today,
+          purchaseDate: lastDate,
+          reasonSummary: `${dates.length === 1 ? "One-time" : "Two-purchase"} customer (${daysSince}d since last)`,
+          nextAction: "Check repeat requirement",
+          waitingDays,
+          ownerUserId: meta3?.ownerUserId ?? null
+        });
+      } else {
+        skip("repeat_not_yet_due");
+      }
+      continue;
+    }
+    if (lastDate && dates.length >= 3) {
+      const intervals = dates.slice(1).map((d, i) => daysBetween(dates[i], d)).sort((a, b) => a - b);
+      const mid = Math.floor(intervals.length / 2);
+      const cycle = intervals.length % 2 ? intervals[mid] : Math.round((intervals[mid - 1] + intervals[mid]) / 2);
+      const expected = addDaysIso(lastDate, cycle);
+      const graceEnd = addDaysIso(expected, 7);
+      if (asOf <= graceEnd) {
+        skip(asOf > expected ? "within_grace_period" : "active_customer");
+        continue;
+      }
+      const overdueDays = Math.max(0, daysBetween(graceEnd, asOf));
+      const lastFy = financialYear(lastDate);
+      const isCurrentFy = lastFy >= currentFy;
+      const bucket = isCurrentFy ? "recurring" : "reactivation";
+      const highValueCurrent = isCurrentFy && (overdueDays >= 14 || netPaise >= 25e5);
+      const autoPriority = highValueCurrent ? "P2" : "P3";
+      candidates.push({
+        customerId,
+        customerName,
+        taskPurpose: `${bucket}:${lastDate}`,
+        category: bucket,
+        bucket,
+        priority: meta3?.priorityOverride ?? autoPriority,
+        priorityScore: (autoPriority === "P2" ? 4e3 : 3e3) + Math.min(200, overdueDays) + valueBoost,
+        dueDate: today,
+        purchaseDate: lastDate,
+        reasonSummary: isCurrentFy ? `Recurring overdue (${overdueDays}d after grace)` : `Reactivation (${overdueDays}d after grace)`,
+        nextAction: isCurrentFy ? "Contact for reorder" : "Reactivate customer",
+        waitingDays,
+        ownerUserId: meta3?.ownerUserId ?? null
+      });
+    }
+  }
+  return {
+    customersEvaluated: custInvRows.length,
+    metaMap,
+    candidates,
+    skipReasons
+  };
+}
+async function runAutomationEngine(sql, options) {
+  const today = options.today ?? businessToday();
+  const startedAt = Date.now();
+  const config2 = await loadAutomationConfig(sql);
+  if (!options.previewOnly) {
+    await sql.query(`
+      UPDATE automation_runs
+         SET status = 'failed', finished_at = now(), error_message = 'Released stale execution lock.'
+       WHERE status = 'running' AND started_at < now() - interval '5 minutes'
+    `);
+  }
+  const runId = "autorun-" + randomUUID2();
+  if (!options.previewOnly) {
+    try {
+      await sql.query(
+        `INSERT INTO automation_runs (id, run_date_ist, trigger_type, initiated_by_user_id, initiated_by_label, status)
+         VALUES ($1, $2::date, $3, $4, $5, 'running')`,
+        [runId, today, options.triggerType, options.initiatedByUserId, options.initiatedByLabel]
+      );
+    } catch (err) {
+      if (err?.code === "23505") {
+        throw new Error("An automation run is already in progress. Please wait a moment and try again.");
+      }
+      throw err;
+    }
+  }
+  try {
+    const [staffRows, taskRows, evalResult] = await Promise.all([
+      sql.query(`SELECT * FROM app_users ORDER BY created_at ASC`),
+      sql.query(`SELECT * FROM follow_up_tasks`),
+      buildEligibleCandidates(sql, config2, today)
+    ]);
+    const staff = staffRows.map(mapStaffMember);
+    const existingTasks = taskRows.map(mapAutoTask);
+    const ownerIds = staff.filter((u) => u.role === "owner" && u.active).map((u) => u.id);
+    const plan = planDailyAutomationRun({
+      today,
+      config: config2,
+      staff,
+      existingTasks,
+      metaMap: evalResult.metaMap,
+      candidates: evalResult.candidates,
+      force: options.force
+    });
+    for (const [k, v] of Object.entries(evalResult.skipReasons)) {
+      plan.skipReasons[k] = (plan.skipReasons[k] ?? 0) + v;
+    }
+    if (options.previewOnly) {
+      return { run: null, plan, customersEvaluated: evalResult.customersEvaluated };
+    }
+    if (plan.skippedReason) {
+      const durationMs2 = Date.now() - startedAt;
+      const updated2 = await sql.query(
+        `UPDATE automation_runs
+            SET status = 'skipped', finished_at = now(), duration_ms = $2,
+                customers_evaluated = $3, skip_reasons = $4::jsonb, error_message = $5
+          WHERE id = $1
+          RETURNING *`,
+        [runId, durationMs2, evalResult.customersEvaluated, JSON.stringify(plan.skipReasons), plan.skippedReason]
+      );
+      return { run: mapAutomationRun(updated2[0]), plan, customersEvaluated: evalResult.customersEvaluated };
+    }
+    for (const cf of plan.carryForwards) {
+      await sql.query(
+        `UPDATE follow_up_tasks
+            SET carry_forward_count = $2,
+                last_carried_forward_date = $3::date,
+                original_due_date = COALESCE(original_due_date, $4::date),
+                priority = $5,
+                updated_at = now()
+          WHERE id = $1`,
+        [cf.taskId, cf.carryForwardCount, today, cf.originalDueDate, cf.priority]
+      );
+    }
+    let insertedCount = 0;
+    const newPerStaff = /* @__PURE__ */ new Map();
+    for (const a of plan.assignments) {
+      const taskId = "autotask-" + randomUUID2();
+      const res = await sql.query(
+        `INSERT INTO follow_up_tasks (
+           id, customer_id, status, purchase_date, reason_ids, next_date, task_purpose,
+           assigned_user_id, owner_user_id, is_temporary_reassignment,
+           due_date, assigned_date, original_due_date, priority, category,
+           reason_summary, next_action, source, updated_at, created_at
+         ) VALUES (
+           $1, $2, 'Pending', $3::date, '[]'::jsonb, $4::date, $5,
+           $6, $7, $8,
+           $9::date, $10::date, $9::date, $11, $12,
+           $13, $14, 'auto', now(), now()
+         )
+         ON CONFLICT (customer_id, task_purpose) WHERE task_purpose IS NOT NULL AND status <> 'Completed'
+         DO NOTHING
+         RETURNING id`,
+        [
+          taskId,
+          a.candidate.customerId,
+          a.candidate.purchaseDate,
+          a.candidate.category === "callback" ? a.candidate.dueDate : null,
+          a.candidate.taskPurpose,
+          a.assignedUserId,
+          a.preserveOwnerUserId ?? a.setNewOwnerUserId,
+          a.isTemporaryReassignment,
+          a.candidate.dueDate,
+          today,
+          a.candidate.priority,
+          a.candidate.category,
+          a.candidate.reasonSummary,
+          a.candidate.nextAction
+        ]
+      );
+      if (!res.length) continue;
+      insertedCount++;
+      newPerStaff.set(a.assignedUserId, (newPerStaff.get(a.assignedUserId) ?? 0) + 1);
+      if (a.isTemporaryReassignment) {
+        await sql.query(
+          `INSERT INTO customer_follow_up_meta (customer_id, assigned_to, assigned_user_id, assigned_at, updated_at)
+           VALUES ($1, $2, $3, now(), now())
+           ON CONFLICT (customer_id) DO UPDATE SET
+             assigned_to = EXCLUDED.assigned_to,
+             assigned_user_id = EXCLUDED.assigned_user_id,
+             assigned_at = now(),
+             updated_at = now()`,
+          [a.candidate.customerId, a.assignedUserName, a.assignedUserId]
+        );
+      } else {
+        await sql.query(
+          `INSERT INTO customer_follow_up_meta (
+             customer_id, assigned_to, assigned_user_id, assigned_at,
+             owner_user_id, owner_assigned_at, updated_at
+           ) VALUES ($1, $2, $3, now(), $4, now(), now())
+           ON CONFLICT (customer_id) DO UPDATE SET
+             assigned_to = EXCLUDED.assigned_to,
+             assigned_user_id = EXCLUDED.assigned_user_id,
+             assigned_at = now(),
+             owner_user_id = COALESCE(customer_follow_up_meta.owner_user_id, EXCLUDED.owner_user_id),
+             owner_assigned_at = COALESCE(customer_follow_up_meta.owner_assigned_at, now()),
+             updated_at = now()`,
+          [a.candidate.customerId, a.assignedUserName, a.assignedUserId, a.setNewOwnerUserId ?? a.assignedUserId]
+        );
+      }
+      await sql.query(
+        `INSERT INTO follow_up_audit_log (customer_id, action_type, actor_user_id, actor_account, follow_up_by, details)
+         VALUES ($1, 'auto_generated', $2, $3, $4, $5::jsonb)`,
+        [
+          a.candidate.customerId,
+          options.initiatedByUserId,
+          options.initiatedByLabel,
+          a.assignedUserName,
+          JSON.stringify({
+            runId,
+            taskId,
+            priority: a.candidate.priority,
+            category: a.candidate.category,
+            isTemporaryReassignment: a.isTemporaryReassignment
+          })
+        ]
+      );
+    }
+    for (const [uid, count] of newPerStaff.entries()) {
+      await createNotification(sql, {
+        recipientUserId: uid,
+        dedupeKey: `assigned:${uid}:${today}:${count}`,
+        kind: "task_assigned",
+        title: `${count} new follow-up task${count === 1 ? "" : "s"} assigned`,
+        detail: `Check My Tasks for your prioritized follow-ups for ${today}.`,
+        targetUrl: "/follow-ups"
+      });
+    }
+    if (plan.alerts.unassignedUrgent > 0) {
+      for (const ownerId of ownerIds) {
+        await createNotification(sql, {
+          recipientUserId: ownerId,
+          dedupeKey: `unassigned_urgent:${ownerId}:${today}`,
+          kind: "unassigned_urgent",
+          title: `${plan.alerts.unassignedUrgent} urgent task(s) unassigned`,
+          detail: "No available staff had capacity. Open Task Assignment to review.",
+          targetUrl: "/follow-ups"
+        });
+      }
+    }
+    if (plan.alerts.unavailableStaff.length > 0) {
+      for (const ownerId of ownerIds) {
+        await createNotification(sql, {
+          recipientUserId: ownerId,
+          dedupeKey: `staff_avail:${ownerId}:${today}:${plan.alerts.unavailableStaff.join(",")}`,
+          kind: "staff_availability",
+          title: "Staff unavailable / on leave",
+          detail: `Excluded from today's auto-allocation: ${plan.alerts.unavailableStaff.join(", ")}.`,
+          targetUrl: "/settings"
+        });
+      }
+    }
+    const totalSkipped = Object.values(plan.skipReasons).reduce((s, n) => s + n, 0);
+    const durationMs = Date.now() - startedAt;
+    const finalStatus = plan.alerts.unassignedUrgent > 0 ? "partial" : "completed";
+    const [updated] = await sql.query(
+      `UPDATE automation_runs
+          SET status = $2, finished_at = now(), duration_ms = $3,
+              customers_evaluated = $4, eligible_tasks = $5,
+              new_tasks_generated = $6, tasks_carried_forward = $7,
+              tasks_assigned = $6, tasks_skipped = $8,
+              staff_breakdown = $9::jsonb, skip_reasons = $10::jsonb
+        WHERE id = $1
+        RETURNING *`,
+      [
+        runId,
+        finalStatus,
+        durationMs,
+        evalResult.customersEvaluated,
+        plan.eligibleCount,
+        insertedCount,
+        plan.carryForwards.length,
+        totalSkipped,
+        JSON.stringify(plan.staffBreakdown),
+        JSON.stringify(plan.skipReasons)
+      ]
+    );
+    await sql.query(
+      `UPDATE follow_up_v2_config
+          SET last_successful_run_at = now(), last_run_date_ist = $1::date, updated_at = now()
+        WHERE id = 1`,
+      [today]
+    );
+    await sql.query(
+      `INSERT INTO sync_state (id, revision, updated_at) VALUES (1, 2, now())
+       ON CONFLICT (id) DO UPDATE SET revision = sync_state.revision + 1, updated_at = now()`
+    );
+    return {
+      run: mapAutomationRun(updated),
+      plan,
+      customersEvaluated: evalResult.customersEvaluated
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Automation run failed.";
+    const durationMs = Date.now() - startedAt;
+    await sql.query(
+      `UPDATE automation_runs
+          SET status = 'failed', finished_at = now(), duration_ms = $2, error_message = $3
+        WHERE id = $1`,
+      [runId, durationMs, message]
+    );
+    await sql.query(
+      `UPDATE follow_up_v2_config SET last_failed_run_at = now(), updated_at = now() WHERE id = 1`
+    );
+    const ownerRows = await sql.query(`SELECT id FROM app_users WHERE role = 'owner' AND active = true`);
+    for (const row of ownerRows) {
+      await createNotification(sql, {
+        recipientUserId: row.id,
+        dedupeKey: `auto_failed:${row.id}:${runId}`,
+        kind: "automation_failed",
+        title: "Daily automation run failed",
+        detail: message,
+        targetUrl: "/follow-ups"
+      });
+    }
+    throw err;
+  }
+}
+async function reassessAfterInvoiceImport(sql, affectedCustomerIds, userId) {
+  const uniqueIds = [...new Set(affectedCustomerIds.filter(Boolean))];
+  if (!uniqueIds.length) return { autoResolved: 0 };
+  const res = await sql.query(
+    `UPDATE follow_up_tasks t
+        SET status = 'Completed',
+            completed_at = now(),
+            completed_by_user_id = $2,
+            updated_at = now()
+      FROM (
+        SELECT customer_id, max(bill_date) AS latest_bill
+          FROM invoices
+         WHERE customer_id = ANY($1::text[])
+         GROUP BY customer_id
+      ) inv
+      WHERE t.customer_id = inv.customer_id
+        AND t.status <> 'Completed'
+        AND t.category IN ('recurring', 'reactivation', 'repeat_dev', 'new_business')
+        AND (t.purchase_date IS NULL OR inv.latest_bill > t.purchase_date)
+      RETURNING t.id, t.customer_id`,
+    [uniqueIds, userId]
+  );
+  for (const row of res) {
+    await sql.query(
+      `INSERT INTO follow_up_audit_log (customer_id, action_type, actor_user_id, actor_account, details)
+       VALUES ($1, 'auto_resolved', $2, 'system-import', $3::jsonb)`,
+      [row.customer_id, userId, JSON.stringify({ taskId: row.id, reason: "Confirmed new invoice" })]
+    );
+  }
+  return { autoResolved: res.length };
+}
+
 // server/neon-db.ts
 var defaultSettings = {
   companyName: "OB Analytical Software",
@@ -20979,7 +22031,8 @@ function mapFollowUp(row) {
     nextAction: row.next_action ?? void 0,
     priority: row.priority ?? void 0,
     previousStatus: row.previous_status ?? void 0,
-    systemGenerated: Boolean(row.system_generated)
+    systemGenerated: Boolean(row.system_generated),
+    creditedUserId: row.credited_user_id ?? void 0
   };
 }
 function mapMetaRow(row) {
@@ -20988,6 +22041,9 @@ function mapMetaRow(row) {
     assignedTo: row.assigned_to ?? null,
     assignedAt: row.assigned_at ?? null,
     assignedBy: row.assigned_by ?? null,
+    ownerUserId: row.owner_user_id ?? null,
+    assignedUserId: row.assigned_user_id ?? null,
+    ownerAssignedAt: row.owner_assigned_at ?? null,
     priorityOverride: row.priority_override ?? null,
     verificationStatus: row.verification_status ?? "unverified",
     verificationNotes: row.verification_notes ?? "",
@@ -21038,7 +22094,7 @@ var FOLLOW_UP_SELECT = `
          response, remarks, next_date::text AS next_date, status, reason_ids,
          created_at::text AS created_at,
          authenticated_account, outcome, customer_requirements, next_time,
-         next_action, priority, previous_status, system_generated
+         next_action, priority, previous_status, system_generated, credited_user_id
     FROM follow_up_events
 `;
 var FOLLOW_UP_SELECT_LEGACY = `
@@ -21194,6 +22250,7 @@ async function loadBootstrapState(sql, role) {
     safeQuery(
       sql,
       `SELECT customer_id, assigned_to, assigned_at::text AS assigned_at, assigned_by,
+              owner_user_id, assigned_user_id, owner_assigned_at::text AS owner_assigned_at,
               priority_override, verification_status, verification_notes, prospect_reason,
               contact_suspended_until::text AS contact_suspended_until, auto_followup_disabled,
               updated_at::text AS updated_at
@@ -21423,6 +22480,7 @@ async function loadWorkspaceState(sql, role) {
     safeQuery(
       sql,
       `SELECT customer_id, assigned_to, assigned_at::text AS assigned_at, assigned_by,
+              owner_user_id, assigned_user_id, owner_assigned_at::text AS owner_assigned_at,
               priority_override, verification_status, verification_notes, prospect_reason,
               contact_suspended_until::text AS contact_suspended_until, auto_followup_disabled,
               updated_at::text AS updated_at
@@ -21610,7 +22668,7 @@ async function saveCustomerMobilesDb(sql, customerId, edit) {
   return { syncRevision: sync.revision, customer: mapCustomer({ ...row, mobile_numbers: mobiles }) };
 }
 async function saveFollowUpDb(sql, role, recordedByUserId, customerId, purchaseDate, input2, expectedReasonIds, mobileEdit2, submissionId, v2Extra) {
-  const id = "follow-up-" + (submissionId ?? randomUUID2());
+  const id = "follow-up-" + (submissionId ?? randomUUID3());
   if (submissionId) {
     const existing = await sql.query(`SELECT id, customer_id FROM follow_up_events WHERE id = $1 OR submission_id = $2 LIMIT 1`, [id, submissionId]);
     const found = existing[0];
@@ -22274,6 +23332,8 @@ async function applyWorkbookToNeon(sql, userId, current, plan, importedAt) {
   }
   if (newInvoices.length > 0) {
     const affectedIds = [...new Set(newInvoices.map((inv) => inv.customerId))];
+    await reassessAfterInvoiceImport(sql, affectedIds, userId).catch(() => {
+    });
     const prevInvoiceCustomers = new Set(current.invoices.map((inv) => inv.customerId));
     for (const cid of affectedIds.slice(0, 500)) {
       const wasProspect = !prevInvoiceCustomers.has(cid);
@@ -22336,6 +23396,376 @@ async function confirmImportDeletionDb(sql, userId, id, revision) {
     );
   }
   await bumpSync(sql);
+}
+
+// server/v3-db.ts
+import { randomUUID as randomUUID4 } from "node:crypto";
+function isLegacySharedStaff(user) {
+  return user.role === "staff" && (user.id === "staff" || user.email.toLowerCase() === "staff");
+}
+function isIndividualStaff(user) {
+  return user.role === "staff" && !isLegacySharedStaff(user);
+}
+async function safeQuery2(sql, text2, params) {
+  try {
+    return await sql.query(text2, params);
+  } catch (err) {
+    const code = err?.code;
+    if (code === "42P01" || code === "42703") return [];
+    throw err;
+  }
+}
+async function loadV3BootstrapSlice(sql, user) {
+  const isOwner = user.role === "owner";
+  const individual = isIndividualStaff(user);
+  const [staffRows, taskRows, runRows, notifRows, cfgRows] = await Promise.all([
+    isOwner ? safeQuery2(sql, `
+          SELECT id, name, email, role, active, daily_task_target, automation_enabled,
+                 availability_status, allocation_recurring, allocation_reactivation, allocation_development
+            FROM app_users
+           ORDER BY created_at ASC
+        `) : safeQuery2(sql, `
+          SELECT id, name, email, role, active, daily_task_target, automation_enabled,
+                 availability_status, allocation_recurring, allocation_reactivation, allocation_development
+            FROM app_users
+           WHERE id = $1
+        `, [user.id]),
+    individual ? safeQuery2(sql, `
+          SELECT id, customer_id, status, purchase_date::text AS purchase_date, reason_ids,
+                 latest_event_id, next_date::text AS next_date, task_purpose,
+                 assigned_user_id, owner_user_id, is_temporary_reassignment,
+                 due_date::text AS due_date, assigned_date::text AS assigned_date,
+                 original_due_date::text AS original_due_date, carry_forward_count,
+                 last_carried_forward_date::text AS last_carried_forward_date,
+                 priority, category, reason_summary, next_action, source,
+                 completed_at::text AS completed_at, completed_by_user_id,
+                 updated_at::text AS updated_at
+            FROM follow_up_tasks
+           WHERE assigned_user_id = $1
+           ORDER BY updated_at DESC
+        `, [user.id]) : safeQuery2(sql, `
+          SELECT id, customer_id, status, purchase_date::text AS purchase_date, reason_ids,
+                 latest_event_id, next_date::text AS next_date, task_purpose,
+                 assigned_user_id, owner_user_id, is_temporary_reassignment,
+                 due_date::text AS due_date, assigned_date::text AS assigned_date,
+                 original_due_date::text AS original_due_date, carry_forward_count,
+                 last_carried_forward_date::text AS last_carried_forward_date,
+                 priority, category, reason_summary, next_action, source,
+                 completed_at::text AS completed_at, completed_by_user_id,
+                 updated_at::text AS updated_at
+            FROM follow_up_tasks
+           ORDER BY updated_at DESC
+           LIMIT 2500
+        `),
+    isOwner ? safeQuery2(sql, `SELECT * FROM automation_runs ORDER BY started_at DESC LIMIT 50`) : Promise.resolve([]),
+    safeQuery2(sql, `
+      SELECT id, recipient_user_id, kind, title, detail, target_url,
+             read_at::text AS read_at, created_at::text AS created_at
+        FROM user_notifications
+       WHERE recipient_user_id = $1
+       ORDER BY created_at DESC
+       LIMIT 40
+    `, [user.id]),
+    safeQuery2(sql, `
+      SELECT automation_enabled, execution_time_ist, holidays,
+             auto_assign_enabled, auto_carry_forward_enabled,
+             ownership_preference_enabled, workload_balancing_enabled,
+             import_reassessment_enabled, last_successful_run_at::text AS last_successful_run_at,
+             last_failed_run_at::text AS last_failed_run_at,
+             last_run_date_ist::text AS last_run_date_ist
+        FROM follow_up_v2_config
+       WHERE id = 1
+    `)
+  ]);
+  const cfg = cfgRows[0];
+  return {
+    staffMembers: staffRows.map((row) => ({
+      id: String(row.id),
+      name: String(row.name),
+      email: String(row.email ?? ""),
+      role: row.role === "owner" ? "owner" : "staff",
+      active: Boolean(row.active),
+      dailyTaskTarget: Number(row.daily_task_target ?? 0),
+      automationEnabled: Boolean(row.automation_enabled),
+      availabilityStatus: row.availability_status ?? "available",
+      allocationRecurring: row.allocation_recurring === null || row.allocation_recurring === void 0 ? null : Number(row.allocation_recurring),
+      allocationReactivation: row.allocation_reactivation === null || row.allocation_reactivation === void 0 ? null : Number(row.allocation_reactivation),
+      allocationDevelopment: row.allocation_development === null || row.allocation_development === void 0 ? null : Number(row.allocation_development)
+    })),
+    autoTasks: taskRows.map((row) => ({
+      id: String(row.id),
+      customerId: String(row.customer_id),
+      status: row.status,
+      purchaseDate: row.purchase_date ? String(row.purchase_date) : null,
+      reasonIds: Array.isArray(row.reason_ids) ? row.reason_ids : [],
+      latestEventId: row.latest_event_id ? String(row.latest_event_id) : null,
+      nextDate: row.next_date ? String(row.next_date) : null,
+      taskPurpose: row.task_purpose ? String(row.task_purpose) : null,
+      assignedUserId: row.assigned_user_id ? String(row.assigned_user_id) : null,
+      ownerUserId: row.owner_user_id ? String(row.owner_user_id) : null,
+      isTemporaryReassignment: Boolean(row.is_temporary_reassignment),
+      dueDate: row.due_date ? String(row.due_date) : null,
+      assignedDate: row.assigned_date ? String(row.assigned_date) : null,
+      originalDueDate: row.original_due_date ? String(row.original_due_date) : null,
+      carryForwardCount: Number(row.carry_forward_count ?? 0),
+      lastCarriedForwardDate: row.last_carried_forward_date ? String(row.last_carried_forward_date) : null,
+      priority: row.priority ?? null,
+      category: row.category ? String(row.category) : null,
+      reasonSummary: String(row.reason_summary ?? ""),
+      nextAction: String(row.next_action ?? ""),
+      source: row.source ?? "manual",
+      completedAt: row.completed_at ? String(row.completed_at) : null,
+      completedByUserId: row.completed_by_user_id ? String(row.completed_by_user_id) : null,
+      updatedAt: row.updated_at ? String(row.updated_at) : null
+    })),
+    automationRuns: runRows.map(mapAutomationRun),
+    userNotifications: notifRows.map((row) => ({
+      id: String(row.id),
+      recipientUserId: String(row.recipient_user_id),
+      kind: String(row.kind),
+      title: String(row.title),
+      detail: String(row.detail),
+      targetUrl: String(row.target_url ?? "/follow-ups"),
+      readAt: row.read_at ? String(row.read_at) : null,
+      createdAt: String(row.created_at)
+    })),
+    configExtras: cfg ? {
+      automationEnabled: Boolean(cfg.automation_enabled),
+      executionTimeIst: cfg.execution_time_ist ? String(cfg.execution_time_ist) : "09:00",
+      holidays: Array.isArray(cfg.holidays) ? cfg.holidays : [],
+      autoAssignEnabled: Boolean(cfg.auto_assign_enabled),
+      autoCarryForwardEnabled: Boolean(cfg.auto_carry_forward_enabled),
+      ownershipPreferenceEnabled: Boolean(cfg.ownership_preference_enabled),
+      workloadBalancingEnabled: Boolean(cfg.workload_balancing_enabled),
+      importReassessmentEnabled: Boolean(cfg.import_reassessment_enabled),
+      lastSuccessfulRunAt: cfg.last_successful_run_at ? String(cfg.last_successful_run_at) : null,
+      lastFailedRunAt: cfg.last_failed_run_at ? String(cfg.last_failed_run_at) : null,
+      lastRunDateIst: cfg.last_run_date_ist ? String(cfg.last_run_date_ist) : null
+    } : {}
+  };
+}
+async function saveAutomationConfigFieldsDb(sql, actor, patch) {
+  const existing = await safeQuery2(sql, `
+    SELECT automation_enabled, execution_time_ist, holidays,
+           auto_assign_enabled, auto_carry_forward_enabled,
+           ownership_preference_enabled, workload_balancing_enabled,
+           import_reassessment_enabled
+      FROM follow_up_v2_config WHERE id = 1
+  `);
+  const cur = existing[0] ?? {};
+  const next = {
+    automationEnabled: patch.automationEnabled ?? (cur.automation_enabled === void 0 ? true : Boolean(cur.automation_enabled)),
+    executionTimeIst: patch.executionTimeIst ?? String(cur.execution_time_ist ?? "09:00"),
+    holidays: Array.isArray(patch.holidays) ? [...new Set(patch.holidays.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort() : Array.isArray(cur.holidays) ? cur.holidays : [],
+    autoAssignEnabled: patch.autoAssignEnabled ?? (cur.auto_assign_enabled === void 0 ? true : Boolean(cur.auto_assign_enabled)),
+    autoCarryForwardEnabled: patch.autoCarryForwardEnabled ?? (cur.auto_carry_forward_enabled === void 0 ? true : Boolean(cur.auto_carry_forward_enabled)),
+    ownershipPreferenceEnabled: patch.ownershipPreferenceEnabled ?? (cur.ownership_preference_enabled === void 0 ? true : Boolean(cur.ownership_preference_enabled)),
+    workloadBalancingEnabled: patch.workloadBalancingEnabled ?? (cur.workload_balancing_enabled === void 0 ? true : Boolean(cur.workload_balancing_enabled)),
+    importReassessmentEnabled: patch.importReassessmentEnabled ?? (cur.import_reassessment_enabled === void 0 ? true : Boolean(cur.import_reassessment_enabled))
+  };
+  await sql.query(
+    `UPDATE follow_up_v2_config
+        SET automation_enabled = $1,
+            execution_time_ist = $2,
+            holidays = $3::jsonb,
+            auto_assign_enabled = $4,
+            auto_carry_forward_enabled = $5,
+            ownership_preference_enabled = $6,
+            workload_balancing_enabled = $7,
+            import_reassessment_enabled = $8,
+            updated_by = $9,
+            updated_at = now()
+      WHERE id = 1`,
+    [
+      next.automationEnabled,
+      next.executionTimeIst,
+      JSON.stringify(next.holidays),
+      next.autoAssignEnabled,
+      next.autoCarryForwardEnabled,
+      next.ownershipPreferenceEnabled,
+      next.workloadBalancingEnabled,
+      next.importReassessmentEnabled,
+      actor.id
+    ]
+  );
+  await sql.query(
+    `INSERT INTO follow_up_audit_log (customer_id, action_type, actor_user_id, actor_account, details)
+     VALUES (NULL, 'config_changed', $1, $2, $3::jsonb)`,
+    [actor.id, actor.name || actor.email, JSON.stringify({ automationSettingsUpdated: next })]
+  );
+  await sql.query(`INSERT INTO sync_state (id, revision, updated_at) VALUES (1, 2, now()) ON CONFLICT (id) DO UPDATE SET revision = sync_state.revision + 1, updated_at = now()`);
+  return next;
+}
+async function updateStaffAutomationSettingsDb(sql, actor, targetUserId, patch) {
+  const rows = await sql.query(
+    `SELECT id, name, email, role, active, daily_task_target, automation_enabled,
+            availability_status, allocation_recurring, allocation_reactivation, allocation_development
+       FROM app_users WHERE id = $1`,
+    [targetUserId]
+  );
+  const cur = rows[0];
+  if (!cur) throw new Error("Staff account not found.");
+  if (cur.role === "owner") throw new Error("Owner account cannot participate in automated staff task assignment.");
+  const target = patch.dailyTaskTarget !== void 0 ? Math.max(0, Math.min(500, Math.trunc(patch.dailyTaskTarget))) : Number(cur.daily_task_target ?? 0);
+  const enabled = patch.automationEnabled !== void 0 ? patch.automationEnabled : Boolean(cur.automation_enabled);
+  const avail = patch.availabilityStatus ?? cur.availability_status ?? "available";
+  const rec = patch.allocationRecurring !== void 0 ? patch.allocationRecurring : cur.allocation_recurring;
+  const reac = patch.allocationReactivation !== void 0 ? patch.allocationReactivation : cur.allocation_reactivation;
+  const dev = patch.allocationDevelopment !== void 0 ? patch.allocationDevelopment : cur.allocation_development;
+  await sql.query(
+    `UPDATE app_users
+        SET daily_task_target = $2,
+            automation_enabled = $3,
+            availability_status = $4,
+            allocation_recurring = $5,
+            allocation_reactivation = $6,
+            allocation_development = $7,
+            updated_at = now()
+      WHERE id = $1`,
+    [targetUserId, target, enabled, avail, rec, reac, dev]
+  );
+  await sql.query(
+    `INSERT INTO follow_up_audit_log (customer_id, action_type, actor_user_id, actor_account, follow_up_by, details)
+     VALUES (NULL, 'config_changed', $1, $2, $3, $4::jsonb)`,
+    [actor.id, actor.name || actor.email, String(cur.name), JSON.stringify({ targetUserId, target, enabled, availabilityStatus: avail })]
+  );
+  await sql.query(`INSERT INTO sync_state (id, revision, updated_at) VALUES (1, 2, now()) ON CONFLICT (id) DO UPDATE SET revision = sync_state.revision + 1, updated_at = now()`);
+  const updated = await sql.query(`SELECT id, name, email, role, active, daily_task_target, automation_enabled, availability_status, allocation_recurring, allocation_reactivation, allocation_development FROM app_users WHERE id = $1`, [targetUserId]);
+  const u = updated[0];
+  return {
+    id: String(u.id),
+    name: String(u.name),
+    email: String(u.email ?? ""),
+    role: "staff",
+    active: Boolean(u.active),
+    dailyTaskTarget: Number(u.daily_task_target ?? 0),
+    automationEnabled: Boolean(u.automation_enabled),
+    availabilityStatus: u.availability_status ?? "available",
+    allocationRecurring: u.allocation_recurring === null || u.allocation_recurring === void 0 ? null : Number(u.allocation_recurring),
+    allocationReactivation: u.allocation_reactivation === null || u.allocation_reactivation === void 0 ? null : Number(u.allocation_reactivation),
+    allocationDevelopment: u.allocation_development === null || u.allocation_development === void 0 ? null : Number(u.allocation_development)
+  };
+}
+async function transferCustomerOwnershipDb(sql, actor, customerIds, newOwnerUserId) {
+  const cleanIds = [...new Set(customerIds.filter(Boolean))].slice(0, 500);
+  if (!cleanIds.length) throw new Error("Select at least one customer.");
+  let newOwnerName = null;
+  if (newOwnerUserId) {
+    const uRows = await sql.query(`SELECT id, name, role, active FROM app_users WHERE id = $1`, [newOwnerUserId]);
+    const u = uRows[0];
+    if (!u || !u.active) throw new Error("Selected staff account was not found or is inactive.");
+    newOwnerName = u.name;
+  }
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  for (const cid of cleanIds) {
+    await sql.query(
+      `INSERT INTO customer_follow_up_meta (
+         customer_id, owner_user_id, owner_assigned_at, assigned_user_id, assigned_to, assigned_at, assigned_by, updated_by, updated_at
+       ) VALUES ($1, $2, $3, $2, $4, $3, $5, $5, now())
+       ON CONFLICT (customer_id) DO UPDATE SET
+         owner_user_id = EXCLUDED.owner_user_id,
+         owner_assigned_at = EXCLUDED.owner_assigned_at,
+         assigned_user_id = EXCLUDED.assigned_user_id,
+         assigned_to = EXCLUDED.assigned_to,
+         assigned_at = EXCLUDED.assigned_at,
+         assigned_by = EXCLUDED.assigned_by,
+         updated_by = EXCLUDED.updated_by,
+         updated_at = now()`,
+      [cid, newOwnerUserId, newOwnerUserId ? nowIso : null, newOwnerName, actor.id]
+    );
+    await sql.query(
+      `UPDATE follow_up_tasks
+          SET owner_user_id = $2,
+              assigned_user_id = $2,
+              is_temporary_reassignment = false,
+              updated_at = now()
+        WHERE customer_id = $1 AND status <> 'Completed'`,
+      [cid, newOwnerUserId]
+    );
+    await sql.query(
+      `INSERT INTO follow_up_audit_log (customer_id, action_type, actor_user_id, actor_account, follow_up_by, details)
+       VALUES ($1, 'assignment_changed', $2, $3, $4, $5::jsonb)`,
+      [cid, actor.id, actor.name || actor.email, newOwnerName, JSON.stringify({ transferOwnershipTo: newOwnerUserId, name: newOwnerName })]
+    );
+  }
+  if (newOwnerUserId && cleanIds.length > 0) {
+    await sql.query(
+      `INSERT INTO user_notifications (id, recipient_user_id, dedupe_key, kind, title, detail, target_url)
+       VALUES ($1, $2, $3, 'task_reassigned', $4, $5, '/follow-ups')
+       ON CONFLICT (dedupe_key) DO NOTHING`,
+      [
+        "notif-" + randomUUID4(),
+        newOwnerUserId,
+        `ownership:${newOwnerUserId}:${nowIso.slice(0, 16)}:${cleanIds.length}`,
+        `${cleanIds.length} customer(s) transferred to you`,
+        `Permanent ownership updated by ${actor.name || "Owner"}.`
+      ]
+    );
+  }
+  await sql.query(`INSERT INTO sync_state (id, revision, updated_at) VALUES (1, 2, now()) ON CONFLICT (id) DO UPDATE SET revision = sync_state.revision + 1, updated_at = now()`);
+  return { count: cleanIds.length, ownerUserId: newOwnerUserId, ownerName: newOwnerName };
+}
+async function reassignTaskDb(sql, actor, taskId, targetUserId, temporary) {
+  const [taskRows, userRows] = await Promise.all([
+    sql.query(`SELECT id, customer_id, owner_user_id, assigned_user_id FROM follow_up_tasks WHERE id = $1`, [taskId]),
+    sql.query(`SELECT id, name, active FROM app_users WHERE id = $1`, [targetUserId])
+  ]);
+  const task = taskRows[0];
+  const target = userRows[0];
+  if (!task) throw new Error("Task not found.");
+  if (!target || !target.active) throw new Error("Target staff account not found or inactive.");
+  await sql.query(
+    `UPDATE follow_up_tasks
+        SET assigned_user_id = $2,
+            owner_user_id = CASE WHEN $3 THEN owner_user_id ELSE $2 END,
+            is_temporary_reassignment = $3,
+            updated_at = now()
+      WHERE id = $1`,
+    [taskId, targetUserId, temporary]
+  );
+  await sql.query(
+    `UPDATE customer_follow_up_meta
+        SET assigned_user_id = $2,
+            assigned_to = $3,
+            owner_user_id = CASE WHEN $4 THEN owner_user_id ELSE $2 END,
+            updated_at = now()
+      WHERE customer_id = $1`,
+    [task.customer_id, targetUserId, target.name, temporary]
+  );
+  await sql.query(
+    `INSERT INTO follow_up_audit_log (customer_id, action_type, actor_user_id, actor_account, follow_up_by, details)
+     VALUES ($1, 'assignment_changed', $2, $3, $4, $5::jsonb)`,
+    [task.customer_id, actor.id, actor.name || actor.email, target.name, JSON.stringify({ taskId, targetUserId, temporary })]
+  );
+  await sql.query(
+    `INSERT INTO user_notifications (id, recipient_user_id, dedupe_key, kind, title, detail, target_url)
+     VALUES ($1, $2, $3, 'task_reassigned', $4, $5, $6)
+     ON CONFLICT (dedupe_key) DO NOTHING`,
+    [
+      "notif-" + randomUUID4(),
+      targetUserId,
+      `reassign:${taskId}:${targetUserId}:${Date.now()}`,
+      temporary ? "Temporary task assigned" : "Task reassigned to you",
+      `Assigned by ${actor.name || "Owner"}.`,
+      `/follow-ups?customer=${encodeURIComponent(task.customer_id)}`
+    ]
+  );
+  await sql.query(`INSERT INTO sync_state (id, revision, updated_at) VALUES (1, 2, now()) ON CONFLICT (id) DO UPDATE SET revision = sync_state.revision + 1, updated_at = now()`);
+  return { taskId, targetUserId, targetName: target.name, temporary };
+}
+async function markUserNotificationsReadDb(sql, userId, ids) {
+  if (ids.length) {
+    await sql.query(
+      `UPDATE user_notifications SET read_at = now() WHERE recipient_user_id = $1 AND id = ANY($2::text[]) AND read_at IS NULL`,
+      [userId, ids]
+    );
+  } else {
+    await sql.query(
+      `UPDATE user_notifications SET read_at = now() WHERE recipient_user_id = $1 AND read_at IS NULL`,
+      [userId]
+    );
+  }
+  await sql.query(`INSERT INTO sync_state (id, revision, updated_at) VALUES (1, 2, now()) ON CONFLICT (id) DO UPDATE SET revision = sync_state.revision + 1, updated_at = now()`);
 }
 
 // server/ai-rag.ts
@@ -22413,7 +23843,7 @@ function medianOf(values) {
   const mid = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
-function addDaysIso(isoDate, days) {
+function addDaysIso2(isoDate, days) {
   const ms = Date.parse(`${isoDate}T00:00:00Z`) + days * 864e5;
   return new Date(ms).toISOString().slice(0, 10);
 }
@@ -22661,8 +24091,8 @@ async function executeTool(sql, name, args, sources) {
       const rawMedian = medianOf(intervals.slice(-8));
       const cycleDays = Math.floor(rawMedian + 0.5);
       const lastDate = dates[dates.length - 1];
-      const expectedDate = addDaysIso(lastDate, cycleDays);
-      const graceEndDate = addDaysIso(expectedDate, 7);
+      const expectedDate = addDaysIso2(lastDate, cycleDays);
+      const graceEndDate = addDaysIso2(expectedDate, 7);
       const overdueAfterGrace = coveredThrough ? Math.max(0, diffDaysIso(graceEndDate, coveredThrough)) : null;
       cycleInfo = {
         distinct_purchase_dates: dates.length,
@@ -23315,7 +24745,7 @@ function medianOf2(values) {
   const mid = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
-function addDaysIso2(isoDate, days) {
+function addDaysIso3(isoDate, days) {
   return new Date(Date.parse(`${isoDate}T00:00:00Z`) + days * 864e5).toISOString().slice(0, 10);
 }
 function diffDaysIso2(fromIso, toIso) {
@@ -23361,8 +24791,8 @@ async function computeOverdueCustomers(sql, limit = 20, minOverdueDays = 1) {
     const med = medianOf2(intervals.slice(-8));
     if (med === null || med <= 0) continue;
     const cycleDays = Math.floor(med + 0.5);
-    const expectedDate = addDaysIso2(lastDate, cycleDays);
-    const graceEndDate = addDaysIso2(expectedDate, 7);
+    const expectedDate = addDaysIso3(lastDate, cycleDays);
+    const graceEndDate = addDaysIso3(expectedDate, 7);
     const overdueDays = Math.max(0, diffDaysIso2(graceEndDate, coveredThrough));
     if (overdueDays < minOverdueDays) continue;
     const task = latestTaskByCustomer.get(String(r.id));
@@ -23617,8 +25047,8 @@ async function executeStaffTool(sql, name, args, sources) {
       for (let i = 1; i < dates.length; i++) intervals.push(diffDaysIso2(dates[i - 1], dates[i]));
       const cycleDays = Math.floor(medianOf2(intervals.slice(-8)) + 0.5);
       const lastDate = dates[dates.length - 1];
-      const expectedDate = addDaysIso2(lastDate, cycleDays);
-      const graceEndDate = addDaysIso2(expectedDate, 7);
+      const expectedDate = addDaysIso3(lastDate, cycleDays);
+      const graceEndDate = addDaysIso3(expectedDate, 7);
       const overdueDays = coveredThrough ? Math.max(0, diffDaysIso2(graceEndDate, coveredThrough)) : null;
       cycleInfo = {
         distinct_purchase_dates: dates.length,
@@ -24086,6 +25516,30 @@ async function handleNeonApi(request, response, rawPath, options) {
   const path = new URL2(rawPath || "/", "http://127.0.0.1").pathname.replace(/\/+$/, "") || "/";
   const method = (request.method ?? "GET").toUpperCase();
   try {
+    if ((method === "GET" || method === "POST") && path === "/cron/daily-follow-ups") {
+      const expected = (process.env.CRON_SECRET ?? "").trim();
+      const authHeader = String(request.headers["authorization"] ?? "");
+      if (!expected || authHeader !== `Bearer ${expected}`) {
+        sendJson(request, response, 401, { error: "Unauthorized cron invocation." });
+        return;
+      }
+      const result = await runAutomationEngine(sql, {
+        triggerType: "scheduled",
+        initiatedByUserId: null,
+        initiatedByLabel: "vercel-cron",
+        previewOnly: false,
+        force: false
+      });
+      sendJson(request, response, 200, {
+        ok: true,
+        run: result.run,
+        eligibleCount: result.plan.eligibleCount,
+        assignedCount: result.plan.assignments.length,
+        carriedForward: result.plan.carryForwards.length,
+        skippedReason: result.plan.skippedReason
+      });
+      return;
+    }
     if (method === "GET" && path === "/auth/me") {
       const [userCount, user2, sync] = await Promise.all([
         countUsers(sql),
@@ -24110,7 +25564,7 @@ async function handleNeonApi(request, response, rawPath, options) {
         sendJson(request, response, 403, { error: "An account already exists. Please sign in." });
         return;
       }
-      const id = "user-" + randomUUID3();
+      const id = "user-" + randomUUID5();
       const passwordHash = hashPassword(parsed.data.password);
       const inserted = await sql.query(
         `INSERT INTO app_users (id, name, email, role, password_hash, active)
@@ -24219,7 +25673,7 @@ async function handleNeonApi(request, response, rawPath, options) {
         sendJson(request, response, 400, { error: parsed.error.issues[0].message });
         return;
       }
-      const id = "user-" + randomUUID3();
+      const id = "user-" + randomUUID5();
       const rows = await sql.query(
         `INSERT INTO app_users (id, name, email, role, password_hash, active)
          VALUES ($1, $2, $3, $4, $5, true)
@@ -24289,7 +25743,7 @@ async function handleNeonApi(request, response, rawPath, options) {
       if (action === "openWorkbook") {
         const base643 = external_exports.string().min(8).max(32 * 1024 * 1024).parse(args[0]);
         const sheets = await options.readWorkbook(base643);
-        const token2 = randomUUID3();
+        const token2 = randomUUID5();
         openWorkbooks.set(token2, { userId: user.id, sheets, expires: Date.now() + 15 * 6e4 });
         sendJson(request, response, 200, { token: token2, sheets: sheets.map((sheet) => sheet.name) });
         return;
@@ -24344,12 +25798,36 @@ async function handleNeonApi(request, response, rawPath, options) {
       const { action, args } = external_exports.object({ action: external_exports.string(), args: external_exports.array(external_exports.unknown()) }).parse(await readBody(request));
       const identifier = external_exports.string().min(1);
       switch (action) {
-        case "load":
-          sendJson(request, response, 200, await loadWorkspaceState(sql, user.role));
+        case "load": {
+          const [base, v3] = await Promise.all([
+            loadWorkspaceState(sql, user.role),
+            loadV3BootstrapSlice(sql, user)
+          ]);
+          sendJson(request, response, 200, {
+            ...base,
+            followUpV2Config: { ...base.followUpV2Config, ...v3.configExtras },
+            staffMembers: v3.staffMembers,
+            autoTasks: v3.autoTasks,
+            automationRuns: v3.automationRuns,
+            userNotifications: v3.userNotifications
+          });
           return;
-        case "loadBootstrap":
-          sendJson(request, response, 200, await loadBootstrapState(sql, user.role));
+        }
+        case "loadBootstrap": {
+          const [base, v3] = await Promise.all([
+            loadBootstrapState(sql, user.role),
+            loadV3BootstrapSlice(sql, user)
+          ]);
+          sendJson(request, response, 200, {
+            ...base,
+            followUpV2Config: { ...base.followUpV2Config, ...v3.configExtras },
+            staffMembers: v3.staffMembers,
+            autoTasks: v3.autoTasks,
+            automationRuns: v3.automationRuns,
+            userNotifications: v3.userNotifications
+          });
           return;
+        }
         case "loadInvoicesChunk": {
           const offset = external_exports.number().int().min(0).parse(args[0]);
           const limit = external_exports.number().int().min(1).max(1e4).parse(args[1] ?? 1e4);
@@ -24365,13 +25843,33 @@ async function handleNeonApi(request, response, rawPath, options) {
           return;
         }
         case "saveFollowUp": {
-          const [customerId, purchaseDate, form, reasons, mobiles, submission, v2Extra] = args;
+          const [customerId, purchaseDate, rawForm, reasons, mobiles, submission, v2Extra] = args;
+          const cid = identifier.parse(customerId);
           const extraObj = v2Extra && typeof v2Extra === "object" ? v2Extra : void 0;
+          const form = { ...rawForm };
+          let creditedUserId = null;
+          if (isIndividualStaff(user)) {
+            const openAssigned = await sql.query(
+              `SELECT assigned_user_id FROM follow_up_tasks WHERE customer_id = $1 AND status <> 'Completed' AND assigned_user_id IS NOT NULL LIMIT 5`,
+              [cid]
+            );
+            const assignedToOther = openAssigned.some(
+              (t) => t.assigned_user_id && t.assigned_user_id !== user.id
+            );
+            if (assignedToOther) {
+              sendJson(request, response, 403, { error: "This task is assigned to another staff member." });
+              return;
+            }
+            form.followUpBy = user.name;
+            creditedUserId = user.id;
+          } else if (user.role === "owner" && typeof extraObj?.creditedUserId === "string" && extraObj.creditedUserId) {
+            creditedUserId = extraObj.creditedUserId;
+          }
           const patch = await saveFollowUpDb(
             sql,
             user.role,
             user.id,
-            identifier.parse(customerId),
+            cid,
             external_exports.string().nullable().parse(purchaseDate),
             form,
             textList.nullish().parse(reasons) ?? void 0,
@@ -24379,6 +25877,7 @@ async function handleNeonApi(request, response, rawPath, options) {
             identifier.nullish().parse(submission) ?? void 0,
             {
               actorAccount: user.name || user.email,
+              creditedUserId,
               outcome: extraObj?.outcome ? external_exports.enum(FOLLOW_UP_OUTCOMES).parse(extraObj.outcome) : void 0,
               customerRequirements: typeof extraObj?.customerRequirements === "string" ? extraObj.customerRequirements : void 0,
               nextTime: typeof extraObj?.nextTime === "string" ? extraObj.nextTime : void 0,
@@ -24390,7 +25889,90 @@ async function handleNeonApi(request, response, rawPath, options) {
               autoFollowupDisabled: typeof extraObj?.autoFollowupDisabled === "boolean" ? extraObj.autoFollowupDisabled : void 0
             }
           );
+          const savedEv = patch.followUps.at(-1);
+          if (savedEv && (creditedUserId || form.status === "Completed")) {
+            if (creditedUserId) {
+              await sql.query(`UPDATE follow_up_events SET credited_user_id = $2 WHERE id = $1`, [savedEv.id, creditedUserId]).catch(() => {
+              });
+            }
+            if (form.status === "Completed") {
+              await sql.query(
+                `UPDATE follow_up_tasks SET status = 'Completed', completed_at = now(), completed_by_user_id = $2, updated_at = now()
+                  WHERE customer_id = $1 AND status <> 'Completed'`,
+                [cid, user.id]
+              ).catch(() => {
+              });
+            }
+          }
           sendJson(request, response, 200, { ok: true, patch });
+          return;
+        }
+        case "previewAutomation": {
+          if (!requireOwner(user, response, request)) return;
+          const result = await runAutomationEngine(sql, {
+            triggerType: "manual",
+            initiatedByUserId: user.id,
+            initiatedByLabel: user.name || user.email,
+            previewOnly: true,
+            force: true
+          });
+          sendJson(request, response, 200, { ok: true, ...result });
+          return;
+        }
+        case "runAutomation": {
+          if (!requireOwner(user, response, request)) return;
+          const result = await runAutomationEngine(sql, {
+            triggerType: "manual",
+            initiatedByUserId: user.id,
+            initiatedByLabel: user.name || user.email,
+            previewOnly: false,
+            force: true
+          });
+          sendJson(request, response, 200, { ok: true, ...result });
+          return;
+        }
+        case "saveAutomationConfig": {
+          if (!requireOwner(user, response, request)) return;
+          const config2 = await saveAutomationConfigFieldsDb(sql, user, args[0] ?? {});
+          sendJson(request, response, 200, { ok: true, config: config2 });
+          return;
+        }
+        case "updateStaffAutomationSettings": {
+          if (!requireOwner(user, response, request)) return;
+          const targetId = identifier.parse(args[0]);
+          const patch = external_exports.object({
+            dailyTaskTarget: external_exports.number().int().min(0).max(500).optional(),
+            automationEnabled: external_exports.boolean().optional(),
+            availabilityStatus: external_exports.enum(AVAILABILITY_STATUSES).optional(),
+            allocationRecurring: external_exports.number().int().min(0).max(500).nullable().optional(),
+            allocationReactivation: external_exports.number().int().min(0).max(500).nullable().optional(),
+            allocationDevelopment: external_exports.number().int().min(0).max(500).nullable().optional()
+          }).parse(args[1] ?? {});
+          const member = await updateStaffAutomationSettingsDb(sql, user, targetId, patch);
+          sendJson(request, response, 200, { ok: true, member });
+          return;
+        }
+        case "transferCustomerOwnership": {
+          if (!requireOwner(user, response, request)) return;
+          const customerIds = external_exports.array(external_exports.string().min(1)).min(1).max(500).parse(args[0]);
+          const newOwnerUserId = args[1] === null ? null : identifier.parse(args[1]);
+          const result = await transferCustomerOwnershipDb(sql, user, customerIds, newOwnerUserId);
+          sendJson(request, response, 200, { ok: true, ...result });
+          return;
+        }
+        case "reassignTask": {
+          if (!requireOwner(user, response, request)) return;
+          const taskId = identifier.parse(args[0]);
+          const targetUserId = identifier.parse(args[1]);
+          const temporary = Boolean(args[2]);
+          const result = await reassignTaskDb(sql, user, taskId, targetUserId, temporary);
+          sendJson(request, response, 200, { ok: true, ...result });
+          return;
+        }
+        case "markUserNotificationsRead": {
+          const ids = textList.parse(args[0] ?? []);
+          await markUserNotificationsReadDb(sql, user.id, ids);
+          sendJson(request, response, 200, { ok: true });
           return;
         }
         case "saveCustomerMobiles": {

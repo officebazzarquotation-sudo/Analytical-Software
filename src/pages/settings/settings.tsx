@@ -13,6 +13,7 @@ import {
   createUserAccount, listUsers, updateUserAccount,
   type AuthUser, type UserRole,
 } from "@/repositories/neon-repository"
+import { TaskAutomationSettings } from "./task-automation-settings"
 
 const settingsSchema = z.object({
   companyName: z.string().trim().min(1, "Enter a company display name.").max(60),
@@ -163,6 +164,7 @@ export function SettingsPage() {
         </table>
       </div>}
     </Panel>}
+    {authMode === "neon" && authUser?.role === "owner" && <TaskAutomationSettings />}
     <Panel title="Neon cloud services" description="Verify server-side connectivity for Postgres, Auth, Functions, AI Gateway and Realtime without exposing credentials.">
       <div className="reset-row">
         <p>{neon?.services

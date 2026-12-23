@@ -93,6 +93,11 @@ export function FollowUpWorkspace({
 }) {
   const { repository, commit, today, date, overview, state, authUser } = useDemo()
   const isOwner = authUser?.role !== "staff"
+  const isIndividualStaffUser = authUser?.role === "staff" && authUser.id !== "staff" && authUser.email.toLowerCase() !== "staff"
+  const staffDirectory = useMemo(
+    () => (state.staffMembers ?? []).filter(m => m.role === "staff" && m.active),
+    [state.staffMembers],
+  )
   const config = useMemo(() => normalizeV2Config(state.followUpV2Config ?? DEFAULT_V2_CONFIG), [state.followUpV2Config])
   const account = useMemo(() => overview.find(customer => customer.customer.id === row.customer.id)!, [overview, row.customer.id])
   const meta = state.customerMeta?.[row.customer.id]
@@ -109,11 +114,15 @@ export function FollowUpWorkspace({
   const [feedback, setFeedback] = useState("")
 
   // Follow-up form state (18 outcomes + conditional fields)
-  const initialPerson = defaultMarketer && (FOLLOW_UP_PEOPLE as readonly string[]).includes(defaultMarketer)
-    ? defaultMarketer
-    : defaultMarketer ? "custom" : ""
+  // Individual staff accounts are locked to their own authenticated name!
+  const lockedPerson = isIndividualStaffUser && authUser ? authUser.name : ""
+  const initialPerson = lockedPerson
+    ? lockedPerson
+    : defaultMarketer && (FOLLOW_UP_PEOPLE as readonly string[]).includes(defaultMarketer)
+      ? defaultMarketer
+      : defaultMarketer ? "custom" : ""
   const [person, setPerson] = useState(initialPerson)
-  const [customName, setCustomName] = useState(initialPerson === "custom" ? defaultMarketer : "")
+  const [customName, setCustomName] = useState(lockedPerson ? "" : (initialPerson === "custom" ? defaultMarketer : ""))
   const [method, setMethod] = useState<CommunicationMethod | "">("")
   const [outcome, setOutcome] = useState<FollowUpOutcome | "">("")
   const [contactDate, setContactDate] = useState(today)
@@ -229,7 +238,8 @@ export function FollowUpWorkspace({
   async function save() {
     if (savingRef.current) return
     const errors: Record<string, string> = {}
-    const followUpBy = (person === "custom" ? customName : person).trim()
+    const followUpBy = (lockedPerson || (person === "custom" ? customName : person)).trim()
+    const creditedStaff = isOwner ? staffDirectory.find(m => m.name.toLowerCase() === followUpBy.toLowerCase()) : undefined
     if (!followUpBy) errors.followUpBy = "Select a person or enter a name."
     if (!method) errors.communicationMethod = "Select a communication method."
     if (!outcome) errors.outcome = "Select a follow-up outcome."
@@ -287,6 +297,7 @@ export function FollowUpWorkspace({
           verificationStatus: suggestion?.verificationStatus,
           autoFollowupDisabled: suggestion?.disableAuto ? true : undefined,
           prospectReason: prospectReasonDraft || undefined,
+          ...(creditedStaff ? { creditedUserId: creditedStaff.id } : {}),
         },
       )
       commit(next)
@@ -444,11 +455,18 @@ export function FollowUpWorkspace({
             <form id={formId} className="form-grid workspace-form" noValidate onSubmit={event => { event.preventDefault(); void save() }}>
               <div className="form-columns">
                 <Field label="Follow-up By" error={person !== "custom" ? fieldErrors.followUpBy : undefined}>
-                  <Select aria-label="Follow-up By" aria-required="true" value={person} onChange={event => setPerson(event.target.value)}>
-                    <option value="" disabled>Select person</option>
-                    {FOLLOW_UP_PEOPLE.map(name => <option key={name}>{name}</option>)}
-                    <option value="custom">Other — Type name</option>
-                  </Select>
+                  {lockedPerson ? (
+                    <input className="control" aria-label="Follow-up By" value={lockedPerson} readOnly disabled
+                      title="Automatically populated from your authenticated staff login" />
+                  ) : (
+                    <Select aria-label="Follow-up By" aria-required="true" value={person} onChange={event => setPerson(event.target.value)}>
+                      <option value="" disabled>Select person</option>
+                      {staffDirectory.length > 0
+                        ? staffDirectory.map(m => <option key={m.id} value={m.name}>{m.name}</option>)
+                        : FOLLOW_UP_PEOPLE.map(name => <option key={name}>{name}</option>)}
+                      <option value="custom">Other — Type name</option>
+                    </Select>
+                  )}
                 </Field>
                 <Field label="Contact Date" error={fieldErrors.contactDate}>
                   <input type="date" className="control" aria-label="Contact Date" max={today} value={contactDate}

@@ -349,3 +349,61 @@ export async function updateUserAccount(id: string, patch: { active?: boolean; r
   })
   return (await readJson<{ user: AuthUser }>(response)).user
 }
+
+export async function previewAutomationRun() {
+  return workspaceCall<{
+    ok: true
+    customersEvaluated: number
+    plan: {
+      runDateIst: string
+      skippedReason: string | null
+      eligibleCount: number
+      carryForwards: Array<{ taskId: string; customerId: string; priority: string }>
+      assignments: Array<{
+        candidate: { customerId: string; customerName: string; priority: string; category: string; reasonSummary: string }
+        assignedUserId: string
+        assignedUserName: string
+        isTemporaryReassignment: boolean
+      }>
+      backlog: Array<{ candidate: { customerId: string; customerName: string; priority: string }; reason: string }>
+      skipReasons: Record<string, number>
+      staffBreakdown: Record<string, {
+        userId: string; name: string; target: number; carriedForward: number;
+        completedToday: number; assignedNew: number; remainingCapacity: number;
+        byCategory: Record<string, number>
+      }>
+      alerts: { unassignedUrgent: number; overloadedStaff: string[]; unavailableStaff: string[] }
+    }
+  }>("previewAutomation", [])
+}
+
+export async function executeAutomationRun() {
+  return workspaceCall<{ ok: true; run: unknown; plan: unknown; customersEvaluated: number }>("runAutomation", [])
+}
+
+export async function saveAutomationConfigApi(patch: Record<string, unknown>) {
+  return workspaceCall<{ ok: true; config: Record<string, unknown> }>("saveAutomationConfig", [patch])
+}
+
+export async function updateStaffAutomationApi(userId: string, patch: {
+  dailyTaskTarget?: number
+  automationEnabled?: boolean
+  availabilityStatus?: "available" | "unavailable" | "on_leave" | "excluded"
+  allocationRecurring?: number | null
+  allocationReactivation?: number | null
+  allocationDevelopment?: number | null
+}) {
+  return workspaceCall<{ ok: true; member: import("../domain/types").StaffAutomationMember }>("updateStaffAutomationSettings", [userId, patch])
+}
+
+export async function transferCustomerOwnershipApi(customerIds: string[], newOwnerUserId: string | null) {
+  return workspaceCall<{ ok: true; count: number; ownerUserId: string | null; ownerName: string | null }>("transferCustomerOwnership", [customerIds, newOwnerUserId])
+}
+
+export async function reassignTaskApi(taskId: string, targetUserId: string, temporary: boolean) {
+  return workspaceCall<{ ok: true; taskId: string; targetUserId: string; targetName: string; temporary: boolean }>("reassignTask", [taskId, targetUserId, temporary])
+}
+
+export async function markUserNotificationsReadApi(ids: string[]) {
+  return workspaceCall<{ ok: true }>("markUserNotificationsRead", [ids])
+}

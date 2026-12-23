@@ -847,6 +847,37 @@ textarea.control { height: auto; min-height: 84px; padding: 8px 10px; resize: ve
 .v2-perf-table { min-width: 820px; }
 .coverage-range { color: var(--muted-foreground); }
 
+/* ============================================================================
+   Intelligent Automated Follow-up Task Management (V3)
+   ============================================================================ */
+.v3-auto-grid { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(300px, 1.4fr); gap: 18px; }
+@media (max-width: 900px) { .v3-auto-grid { grid-template-columns: 1fr; } }
+.v3-auto-toggles { display: grid; gap: 10px; align-content: start; }
+.v3-check { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+.v3-schedule-box { display: grid; gap: 12px; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--page); }
+.v3-capacity-pill {
+  display: flex; align-items: center; gap: 10px; padding: 8px 12px;
+  border: 1px solid var(--primary); border-radius: 8px; background: var(--accent);
+}
+.v3-capacity-pill small { display: block; font-size: 11px; color: var(--muted-foreground); }
+.v3-capacity-pill strong { font-size: 15px; }
+.v3-field-label { font-size: 11.5px; font-weight: 600; color: var(--muted-foreground); }
+.v3-x-btn { border: 0; background: transparent; color: inherit; padding: 0; cursor: pointer; display: inline-flex; }
+.v3-staff-table .v3-num { width: 72px; text-align: right; }
+.v3-owner-auto-panel { padding: 14px; margin-bottom: 14px; display: grid; gap: 12px; }
+.v3-history-box { border-top: 1px solid var(--border); padding-top: 12px; display: grid; gap: 8px; }
+.v3-history-box h3 { font-size: 14px; font-weight: 700; }
+.v3-staff-banner {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px;
+  padding: 12px; margin-bottom: 12px; border: 1px solid var(--primary);
+  border-radius: 8px; background: var(--card);
+}
+.v3-staff-banner-title { grid-column: 1 / -1; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+.v3-staff-banner-title strong { font-size: 15px; }
+.v3-staff-metric { padding: 6px 8px; border-radius: 6px; background: var(--page); border: 1px solid var(--border); display: grid; gap: 1px; }
+.v3-staff-metric span { font-size: 10.5px; color: var(--muted-foreground); }
+.v3-staff-metric strong { font-size: 16px; font-variant-numeric: tabular-nums; }
+
 .auth-screen {
   min-height: 100dvh;
   display: grid;

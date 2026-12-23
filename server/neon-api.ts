@@ -21,7 +21,17 @@ import {
   saveCustomerContactDb, saveCustomerMobilesDb, saveFollowUpDb, saveFollowUpV2ConfigDb,
   saveProductDb, saveSettingsDb, updateCustomerVerificationDb,
 } from "./neon-db"
-import { FOLLOW_UP_OUTCOMES, PRIORITY_LEVELS, PROSPECT_REASONS, VERIFICATION_STATUSES } from "../src/domain/types"
+import { runAutomationEngine } from "./automation-engine"
+import {
+  isIndividualStaff,
+  loadV3BootstrapSlice,
+  markUserNotificationsReadDb,
+  reassignTaskDb,
+  saveAutomationConfigFieldsDb,
+  transferCustomerOwnershipDb,
+  updateStaffAutomationSettingsDb,
+} from "./v3-db"
+import { AVAILABILITY_STATUSES, FOLLOW_UP_OUTCOMES, PRIORITY_LEVELS, PROSPECT_REASONS, VERIFICATION_STATUSES } from "../src/domain/types"
 import { runOwnerAiChat } from "./ai-rag"
 import { runStaffFollowUpAiChat } from "./staff-ai-rag"
 
@@ -131,6 +141,33 @@ export async function handleNeonApi(
   const method = (request.method ?? "GET").toUpperCase()
 
   try {
+    // Scheduled daily automation cron endpoint (Vercel Cron / external scheduler)
+    // Authenticated strictly via CRON_SECRET bearer token — fails closed when unset/mismatched.
+    if ((method === "GET" || method === "POST") && path === "/cron/daily-follow-ups") {
+      const expected = (process.env.CRON_SECRET ?? "").trim()
+      const authHeader = String(request.headers["authorization"] ?? "")
+      if (!expected || authHeader !== `Bearer ${expected}`) {
+        sendJson(request, response, 401, { error: "Unauthorized cron invocation." })
+        return
+      }
+      const result = await runAutomationEngine(sql, {
+        triggerType: "scheduled",
+        initiatedByUserId: null,
+        initiatedByLabel: "vercel-cron",
+        previewOnly: false,
+        force: false,
+      })
+      sendJson(request, response, 200, {
+        ok: true,
+        run: result.run,
+        eligibleCount: result.plan.eligibleCount,
+        assignedCount: result.plan.assignments.length,
+        carriedForward: result.plan.carryForwards.length,
+        skippedReason: result.plan.skippedReason,
+      })
+      return
+    }
+
     // Public auth state check
     if (method === "GET" && path === "/auth/me") {
       const [userCount, user, sync] = await Promise.all([
@@ -407,12 +444,36 @@ export async function handleNeonApi(
       const identifier = z.string().min(1)
 
       switch (action) {
-        case "load":
-          sendJson(request, response, 200, await loadWorkspaceState(sql, user.role))
+        case "load": {
+          const [base, v3] = await Promise.all([
+            loadWorkspaceState(sql, user.role),
+            loadV3BootstrapSlice(sql, user),
+          ])
+          sendJson(request, response, 200, {
+            ...base,
+            followUpV2Config: { ...base.followUpV2Config, ...v3.configExtras },
+            staffMembers: v3.staffMembers,
+            autoTasks: v3.autoTasks,
+            automationRuns: v3.automationRuns,
+            userNotifications: v3.userNotifications,
+          })
           return
-        case "loadBootstrap":
-          sendJson(request, response, 200, await loadBootstrapState(sql, user.role))
+        }
+        case "loadBootstrap": {
+          const [base, v3] = await Promise.all([
+            loadBootstrapState(sql, user.role),
+            loadV3BootstrapSlice(sql, user),
+          ])
+          sendJson(request, response, 200, {
+            ...base,
+            followUpV2Config: { ...base.followUpV2Config, ...v3.configExtras },
+            staffMembers: v3.staffMembers,
+            autoTasks: v3.autoTasks,
+            automationRuns: v3.automationRuns,
+            userNotifications: v3.userNotifications,
+          })
           return
+        }
         case "loadInvoicesChunk": {
           const offset = z.number().int().min(0).parse(args[0])
           const limit = z.number().int().min(1).max(10_000).parse(args[1] ?? 10_000)
@@ -428,20 +489,45 @@ export async function handleNeonApi(
           return
         }
         case "saveFollowUp": {
-          const [customerId, purchaseDate, form, reasons, mobiles, submission, v2Extra] = args
+          const [customerId, purchaseDate, rawForm, reasons, mobiles, submission, v2Extra] = args
+          const cid = identifier.parse(customerId)
           const extraObj = v2Extra && typeof v2Extra === "object"
             ? v2Extra as Record<string, unknown>
             : undefined
+          const form = { ...(rawForm as FollowUpInput) }
+
+          // Section 11 & 21: Strict server-side Follow-up By lock & task ownership check for individual staff
+          let creditedUserId: string | null = null
+          if (isIndividualStaff(user)) {
+            const openAssigned = await sql.query(
+              `SELECT assigned_user_id FROM follow_up_tasks WHERE customer_id = $1 AND status <> 'Completed' AND assigned_user_id IS NOT NULL LIMIT 5`,
+              [cid],
+            )
+            const assignedToOther = (openAssigned as Array<{ assigned_user_id: string }>).some(
+              t => t.assigned_user_id && t.assigned_user_id !== user.id,
+            )
+            if (assignedToOther) {
+              sendJson(request, response, 403, { error: "This task is assigned to another staff member." })
+              return
+            }
+            // Server forces Follow-up By to the authenticated staff account's name!
+            form.followUpBy = user.name
+            creditedUserId = user.id
+          } else if (user.role === "owner" && typeof extraObj?.creditedUserId === "string" && extraObj.creditedUserId) {
+            creditedUserId = extraObj.creditedUserId
+          }
+
           const patch = await saveFollowUpDb(
             sql, user.role, user.id,
-            identifier.parse(customerId),
+            cid,
             z.string().nullable().parse(purchaseDate),
-            form as FollowUpInput,
+            form,
             textList.nullish().parse(reasons) ?? undefined,
             mobileEdit.nullish().parse(mobiles) ?? undefined,
             identifier.nullish().parse(submission) ?? undefined,
             {
               actorAccount: user.name || user.email,
+              creditedUserId,
               outcome: extraObj?.outcome ? z.enum(FOLLOW_UP_OUTCOMES).parse(extraObj.outcome) : undefined,
               customerRequirements: typeof extraObj?.customerRequirements === "string" ? extraObj.customerRequirements : undefined,
               nextTime: typeof extraObj?.nextTime === "string" ? extraObj.nextTime : undefined,
@@ -457,7 +543,89 @@ export async function handleNeonApi(
               autoFollowupDisabled: typeof extraObj?.autoFollowupDisabled === "boolean" ? extraObj.autoFollowupDisabled : undefined,
             },
           )
+          // Keep credited_user_id and completed_at synced cleanly on follow_up_events & follow_up_tasks
+          const savedEv = patch.followUps.at(-1)
+          if (savedEv && (creditedUserId || form.status === "Completed")) {
+            if (creditedUserId) {
+              await sql.query(`UPDATE follow_up_events SET credited_user_id = $2 WHERE id = $1`, [savedEv.id, creditedUserId]).catch(() => {})
+            }
+            if (form.status === "Completed") {
+              await sql.query(
+                `UPDATE follow_up_tasks SET status = 'Completed', completed_at = now(), completed_by_user_id = $2, updated_at = now()
+                  WHERE customer_id = $1 AND status <> 'Completed'`,
+                [cid, user.id],
+              ).catch(() => {})
+            }
+          }
           sendJson(request, response, 200, { ok: true, patch })
+          return
+        }
+        case "previewAutomation": {
+          if (!requireOwner(user, response, request)) return
+          const result = await runAutomationEngine(sql, {
+            triggerType: "manual",
+            initiatedByUserId: user.id,
+            initiatedByLabel: user.name || user.email,
+            previewOnly: true,
+            force: true,
+          })
+          sendJson(request, response, 200, { ok: true, ...result })
+          return
+        }
+        case "runAutomation": {
+          if (!requireOwner(user, response, request)) return
+          const result = await runAutomationEngine(sql, {
+            triggerType: "manual",
+            initiatedByUserId: user.id,
+            initiatedByLabel: user.name || user.email,
+            previewOnly: false,
+            force: true,
+          })
+          sendJson(request, response, 200, { ok: true, ...result })
+          return
+        }
+        case "saveAutomationConfig": {
+          if (!requireOwner(user, response, request)) return
+          const config = await saveAutomationConfigFieldsDb(sql, user, (args[0] ?? {}) as Record<string, unknown>)
+          sendJson(request, response, 200, { ok: true, config })
+          return
+        }
+        case "updateStaffAutomationSettings": {
+          if (!requireOwner(user, response, request)) return
+          const targetId = identifier.parse(args[0])
+          const patch = z.object({
+            dailyTaskTarget: z.number().int().min(0).max(500).optional(),
+            automationEnabled: z.boolean().optional(),
+            availabilityStatus: z.enum(AVAILABILITY_STATUSES).optional(),
+            allocationRecurring: z.number().int().min(0).max(500).nullable().optional(),
+            allocationReactivation: z.number().int().min(0).max(500).nullable().optional(),
+            allocationDevelopment: z.number().int().min(0).max(500).nullable().optional(),
+          }).parse(args[1] ?? {})
+          const member = await updateStaffAutomationSettingsDb(sql, user, targetId, patch)
+          sendJson(request, response, 200, { ok: true, member })
+          return
+        }
+        case "transferCustomerOwnership": {
+          if (!requireOwner(user, response, request)) return
+          const customerIds = z.array(z.string().min(1)).min(1).max(500).parse(args[0])
+          const newOwnerUserId = args[1] === null ? null : identifier.parse(args[1])
+          const result = await transferCustomerOwnershipDb(sql, user, customerIds, newOwnerUserId)
+          sendJson(request, response, 200, { ok: true, ...result })
+          return
+        }
+        case "reassignTask": {
+          if (!requireOwner(user, response, request)) return
+          const taskId = identifier.parse(args[0])
+          const targetUserId = identifier.parse(args[1])
+          const temporary = Boolean(args[2])
+          const result = await reassignTaskDb(sql, user, taskId, targetUserId, temporary)
+          sendJson(request, response, 200, { ok: true, ...result })
+          return
+        }
+        case "markUserNotificationsRead": {
+          const ids = textList.parse(args[0] ?? [])
+          await markUserNotificationsReadDb(sql, user.id, ids)
+          sendJson(request, response, 200, { ok: true })
           return
         }
         case "saveCustomerMobiles": {

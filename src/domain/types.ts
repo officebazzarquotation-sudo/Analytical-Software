@@ -94,11 +94,99 @@ export type VerificationStatus = typeof VERIFICATION_STATUSES[number]
 export const PRIORITY_LEVELS = ["P1", "P2", "P3", "P4", "P5"] as const
 export type PriorityLevel = typeof PRIORITY_LEVELS[number]
 
+export const AVAILABILITY_STATUSES = ["available", "unavailable", "on_leave", "excluded"] as const
+export type AvailabilityStatus = typeof AVAILABILITY_STATUSES[number]
+
+export interface StaffAutomationMember {
+  id: string
+  name: string
+  email: string
+  role: "owner" | "staff"
+  active: boolean
+  dailyTaskTarget: number
+  automationEnabled: boolean
+  availabilityStatus: AvailabilityStatus
+  allocationRecurring: number | null
+  allocationReactivation: number | null
+  allocationDevelopment: number | null
+}
+
+export interface AutoTaskRecord {
+  id: string
+  customerId: string
+  status: typeof FOLLOW_UP_STATUSES[number]
+  purchaseDate: string | null
+  reasonIds: string[]
+  latestEventId: string | null
+  nextDate: string | null
+  taskPurpose: string | null
+  assignedUserId: string | null
+  ownerUserId: string | null
+  isTemporaryReassignment: boolean
+  dueDate: string | null
+  assignedDate: string | null
+  originalDueDate: string | null
+  carryForwardCount: number
+  lastCarriedForwardDate: string | null
+  priority: PriorityLevel | null
+  category: string | null
+  reasonSummary: string
+  nextAction: string
+  source: "manual" | "auto" | "import"
+  completedAt: string | null
+  completedByUserId: string | null
+  updatedAt: string | null
+}
+
+export interface AutomationRunRecord {
+  id: string
+  runDateIst: string
+  triggerType: "scheduled" | "manual" | "import_reassessment"
+  initiatedByUserId: string | null
+  initiatedByLabel: string
+  status: "running" | "completed" | "partial" | "skipped" | "failed"
+  startedAt: string
+  finishedAt: string | null
+  durationMs: number | null
+  customersEvaluated: number
+  eligibleTasks: number
+  newTasksGenerated: number
+  tasksCarriedForward: number
+  tasksAssigned: number
+  tasksSkipped: number
+  staffBreakdown: Record<string, {
+    userId: string
+    name: string
+    target: number
+    carriedForward: number
+    completedToday: number
+    assignedNew: number
+    remainingCapacity: number
+    byCategory: Record<string, number>
+  }>
+  skipReasons: Record<string, number>
+  errorMessage: string | null
+}
+
+export interface UserNotificationRecord {
+  id: string
+  recipientUserId: string
+  kind: string
+  title: string
+  detail: string
+  targetUrl: string
+  readAt: string | null
+  createdAt: string
+}
+
 export interface CustomerFollowUpMeta {
   customerId: string
   assignedTo: string | null
   assignedAt?: string | null
   assignedBy?: string | null
+  ownerUserId?: string | null
+  assignedUserId?: string | null
+  ownerAssignedAt?: string | null
   priorityOverride: PriorityLevel | null
   verificationStatus: VerificationStatus
   verificationNotes: string
@@ -126,6 +214,18 @@ export interface FollowUpV2Config {
   workingDays: number[]
   outcomeRules: Record<FollowUpOutcome, OutcomeRule>
   updatedAt?: string | null
+  // V3 automation scheduling & toggles
+  automationEnabled?: boolean
+  executionTimeIst?: string
+  holidays?: string[]
+  autoAssignEnabled?: boolean
+  autoCarryForwardEnabled?: boolean
+  ownershipPreferenceEnabled?: boolean
+  workloadBalancingEnabled?: boolean
+  importReassessmentEnabled?: boolean
+  lastSuccessfulRunAt?: string | null
+  lastFailedRunAt?: string | null
+  lastRunDateIst?: string | null
 }
 
 export interface FollowUpAuditEntry {
@@ -174,6 +274,7 @@ export interface FollowUpEvent extends Omit<FollowUpInput, "followUpBy" | "commu
   purchaseDate: string | null
   reasonIds?: string[]
   authenticatedAccount?: string
+  creditedUserId?: string
   previousStatus?: typeof FOLLOW_UP_STATUSES[number]
   systemGenerated?: boolean
 }
@@ -244,4 +345,8 @@ export interface DemoState {
   customerMeta?: Record<string, CustomerFollowUpMeta>
   followUpV2Config?: FollowUpV2Config
   auditLog?: FollowUpAuditEntry[]
+  staffMembers?: StaffAutomationMember[]
+  autoTasks?: AutoTaskRecord[]
+  automationRuns?: AutomationRunRecord[]
+  userNotifications?: UserNotificationRecord[]
 }

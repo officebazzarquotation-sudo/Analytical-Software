@@ -5,6 +5,7 @@ import {
   Activity,
   AlarmClock,
   BarChart3,
+  Bot,
   CalendarClock,
   CalendarDays,
   CircleCheck,
@@ -50,6 +51,9 @@ import { FollowUpWorkspace, type WorkspaceEntry } from "./follow-up-action"
 import { FollowUpCoverage } from "./follow-up-coverage"
 import { FollowUpV2ConfigDialog } from "./follow-up-v2-config"
 import { MarketingPerformancePanel } from "./marketing-performance"
+import { OwnerAutomationPanel } from "./owner-automation-panel"
+import { buildStaffCapacityStates } from "@/domain/follow-ups/automation"
+import { loadNeonWorkspace, transferCustomerOwnershipApi } from "@/repositories/neon-repository"
 
 type Tab = typeof tabs[number][0]
 type ScopeView = "actionable" | "my-tasks" | "unassigned" | "all-db"
@@ -92,15 +96,17 @@ function readStoredMarketer() {
 export function FollowUpReport() {
   const { overview, date, state, today, authUser, repository, commit } = useDemo()
   const isOwner = authUser?.role !== "staff"
+  const isIndividualStaffUser = authUser?.role === "staff" && authUser.id !== "staff" && authUser.email.toLowerCase() !== "staff"
   const [params, setParams] = useSearchParams()
   const [filters, setFilters] = useState(emptyFilters)
   const [more, setMore] = useState(false)
   const [onlyCompletedToday, setOnlyCompletedToday] = useState(false)
-  const [scope, setScope] = useState<ScopeView>("actionable")
-  const [activeMarketer, setActiveMarketer] = useState<string>(() => readStoredMarketer())
+  const [scope, setScope] = useState<ScopeView>(isIndividualStaffUser ? "my-tasks" : "actionable")
+  const [activeMarketer, setActiveMarketer] = useState<string>(() => isIndividualStaffUser && authUser ? authUser.name : readStoredMarketer())
   const [customMarketer, setCustomMarketer] = useState("")
   const [showConfig, setShowConfig] = useState(false)
   const [showPerf, setShowPerf] = useState(false)
+  const [showAutomation, setShowAutomation] = useState(false)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
   const [bulkAssignee, setBulkAssignee] = useState("")
   const [bulkCustom, setBulkCustom] = useState("")
@@ -115,10 +121,36 @@ export function FollowUpReport() {
   const customerId = params.get("customer")
   const tab: Tab = tabs.find(([key]) => key === params.get("tab"))?.[0] ?? (customerId ? "all" : "to-contact")
 
-  const records = useMemo(
-    () => buildFollowUpV2Records(state, overview, today, { includeFinancialWeight: isOwner }),
-    [state, overview, today, isOwner],
+  const staffDirectory = useMemo(
+    () => (state.staffMembers ?? []).filter(m => m.role === "staff"),
+    [state.staffMembers],
   )
+  const myStaffRecord = useMemo(
+    () => isIndividualStaffUser && authUser ? staffDirectory.find(m => m.id === authUser.id) : undefined,
+    [isIndividualStaffUser, authUser, staffDirectory],
+  )
+  const myTaskCustomerIds = useMemo(() => {
+    const ids = new Set<string>()
+    if (!isIndividualStaffUser || !authUser) return ids
+    for (const t of state.autoTasks ?? []) {
+      if (t.assignedUserId === authUser.id && t.status !== "Completed") ids.add(t.customerId)
+    }
+    for (const m of Object.values(state.customerMeta ?? {})) {
+      if (m.assignedUserId === authUser.id || m.assignedTo?.toLowerCase() === authUser.name.toLowerCase()) ids.add(m.customerId)
+    }
+    return ids
+  }, [isIndividualStaffUser, authUser, state.autoTasks, state.customerMeta])
+
+  const myCapacityState = useMemo(() => {
+    if (!myStaffRecord) return undefined
+    return buildStaffCapacityStates([myStaffRecord], state.autoTasks ?? [], config, today).get(myStaffRecord.id)
+  }, [myStaffRecord, state.autoTasks, config, today])
+
+  const records = useMemo(() => {
+    const all = buildFollowUpV2Records(state, overview, today, { includeFinancialWeight: isOwner })
+    if (!isIndividualStaffUser) return all
+    return all.filter(r => myTaskCustomerIds.has(r.customerId))
+  }, [state, overview, today, isOwner, isIndividualStaffUser, myTaskCustomerIds])
   const recordMap = useMemo(() => new Map(records.map(r => [r.customerId, r])), [records])
 
   const effectiveMarketer = activeMarketer === "__other__" ? customMarketer.trim() : activeMarketer
@@ -502,15 +534,40 @@ export function FollowUpReport() {
 
     <FollowUpCoverage />
 
+    {/* Individual Staff Personal Dashboard Banner */}
+    {isIndividualStaffUser && authUser && (() => {
+      const target = myStaffRecord?.dailyTaskTarget ?? 0
+      const done = myCapacityState?.completedTodayIds.size ?? marketerCompletedToday
+      const actionableCount = myCapacityState?.existingActionableIds.size ?? dailyPool.length
+      const carried = myCapacityState?.carriedForwardIds.size ?? 0
+      const dueToday = dailyPool.filter(r => r.callbackTiming === "today").length
+      const overdueCb = dailyPool.filter(r => r.callbackTiming === "overdue").length
+      const remaining = Math.max(0, target - done)
+      const pct = target > 0 ? Math.min(100, Math.round((done / target) * 100)) : 0
+      return <section className="v3-staff-banner" aria-label="My daily task summary">
+        <div className="v3-staff-banner-title">
+          <strong>{authUser.name} — My Tasks</strong>
+          <small className="cell-note">Progress: <strong>{done} / {target}</strong> ({pct}%) · Fixed 7-day grace period active</small>
+        </div>
+        <div className="v3-staff-metric"><span>Daily Target</span><strong>{target}</strong></div>
+        <div className="v3-staff-metric"><span>Actionable</span><strong>{actionableCount}</strong></div>
+        <div className="v3-staff-metric"><span>Completed Today</span><strong>{done}</strong></div>
+        <div className="v3-staff-metric"><span>Remaining</span><strong>{remaining}</strong></div>
+        <div className="v3-staff-metric"><span>Carried Forward</span><strong>{carried}</strong></div>
+        <div className="v3-staff-metric"><span>Due Today</span><strong>{dueToday}</strong></div>
+        <div className="v3-staff-metric"><span>Overdue CB</span><strong>{overdueCb}</strong></div>
+      </section>
+    })()}
+
     {/* Staff selector, daily target progress & Owner controls */}
-    <section className="v2-toolbar" aria-label="Team work allocation">
+    {!isIndividualStaffUser && <section className="v2-toolbar" aria-label="Team work allocation">
       <div className="v2-marketer-bar">
         <label className="v2-inline-label" htmlFor="v2-marketer-select">
           <UserCheck size={15} aria-hidden="true" />Marketing Person
         </label>
         <Select id="v2-marketer-select" aria-label="Marketing Person" value={activeMarketer} onChange={e => selectMarketer(e.target.value)}>
           <option value="">All team members</option>
-          {FOLLOW_UP_PEOPLE.map(name => <option key={name} value={name}>{name}</option>)}
+          {(staffDirectory.length > 0 ? staffDirectory.filter(m => m.active && m.automationEnabled).map(m => m.name) : FOLLOW_UP_PEOPLE).map(name => <option key={name} value={name}>{name}</option>)}
           <option value="__other__">Other (enter name)</option>
         </Select>
         {activeMarketer === "__other__" && (
@@ -535,6 +592,9 @@ export function FollowUpReport() {
             onClick={() => { setScope("all-db"); filter("segment", ""); selectTab("all") }}>All Customers ({records.length})</button>
         </div>
         {isOwner && <>
+          <Button type="button" variant={showAutomation ? "default" : "outline"} size="sm" onClick={() => setShowAutomation(v => !v)}>
+            <Bot size={14} aria-hidden="true" />Task Assignment
+          </Button>
           <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void runAutoAllocate()}>
             <Sparkles size={14} aria-hidden="true" />Auto Allocate
           </Button>
@@ -546,7 +606,7 @@ export function FollowUpReport() {
           </Button>
         </>}
       </div>
-    </section>
+    </section>}
 
     {/* Daily Follow-up Dashboard (8 actionable cards) */}
     <section className="follow-up-summary v2-daily-grid" aria-label="Daily Follow-up Dashboard">
@@ -594,18 +654,30 @@ export function FollowUpReport() {
       </div>
     </section>
 
+    {isOwner && showAutomation && (
+      <OwnerAutomationPanel
+        eligibleCount={dailyPool.length}
+        onSelectStaff={(_uid, staffName) => {
+          selectMarketer(staffName)
+          filter("assignedTo", staffName)
+          setScope("all-db")
+          selectTab("all")
+        }}
+      />
+    )}
+
     {isOwner && showPerf && <MarketingPerformancePanel records={records} />}
 
     {feedback && <p role="status" className="feedback success">{feedback}</p>}
     {error && <p role="alert" className="feedback error">{error}</p>}
 
-    {/* Owner bulk assignment bar */}
+    {/* Owner bulk assignment & ownership transfer bar */}
     {isOwner && selectedIds.size > 0 && (
       <section className="v2-bulk-bar" aria-label="Bulk assignment">
         <strong>{selectedIds.size} selected</strong>
         <Select aria-label="Assign selected to" value={bulkAssignee} onChange={e => setBulkAssignee(e.target.value)}>
-          <option value="">Assign to…</option>
-          {FOLLOW_UP_PEOPLE.map(n => <option key={n} value={n}>{n}</option>)}
+          <option value="">Assign / transfer to…</option>
+          {(staffDirectory.length > 0 ? staffDirectory.filter(m => m.active).map(m => m.name) : FOLLOW_UP_PEOPLE).map(n => <option key={n} value={n}>{n}</option>)}
           <option value="__other__">Other — type name</option>
           <option value="__unassign__">Unassign</option>
         </Select>
@@ -613,7 +685,29 @@ export function FollowUpReport() {
           <input className="control v2-custom-marketer" placeholder="Person name" value={bulkCustom}
             onChange={e => setBulkCustom(e.target.value)} />
         )}
-        <Button type="button" size="sm" disabled={busy} onClick={() => void applyBulkAssign()}>Apply Assignment</Button>
+        <Button type="button" size="sm" disabled={busy} onClick={() => void applyBulkAssign()}>Assign</Button>
+        {bulkAssignee && bulkAssignee !== "__other__" && (
+          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => {
+            const target = bulkAssignee === "__unassign__"
+              ? null
+              : staffDirectory.find(m => m.name === bulkAssignee)
+            if (bulkAssignee !== "__unassign__" && !target) {
+              setError("Select an existing staff account to transfer permanent ownership.")
+              return
+            }
+            if (!window.confirm(`Transfer permanent ownership of ${selectedIds.size} customer(s) to ${target?.name ?? "Unassigned"}?`)) return
+            setBusy(true); setError("")
+            void transferCustomerOwnershipApi([...selectedIds], target?.id ?? null)
+              .then(() => loadNeonWorkspace())
+              .then(next => {
+                commit(next)
+                setFeedback(`Transferred ownership of ${selectedIds.size} customer(s) to ${target?.name ?? "Unassigned"}.`)
+                setSelectedIds(new Set())
+              })
+              .catch(p => setError(messageOf(p)))
+              .finally(() => setBusy(false))
+          }}>Transfer Ownership</Button>
+        )}
         <Button type="button" size="sm" variant="ghost" onClick={() => setSelectedIds(new Set())}>Clear Selection</Button>
       </section>
     )}

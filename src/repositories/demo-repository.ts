@@ -20,6 +20,7 @@ export interface FollowUpV2ExtraInput {
   prospectReason?: ProspectReason | null
   suspendUntil?: string | null
   autoFollowupDisabled?: boolean
+  creditedUserId?: string
 }
 
 export interface DemoRepository {

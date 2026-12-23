@@ -7,7 +7,7 @@ import { inr } from "@/domain/financial/invoices"
 import { computeMarketingPerformance, type V2CustomerRecord } from "@/domain/follow-ups/v2"
 import { FOLLOW_UP_PEOPLE } from "@/domain/types"
 
-type PeriodMode = "today" | "week" | "month" | "fy" | "custom"
+type PeriodMode = "today" | "yesterday" | "week" | "month" | "fy" | "custom"
 
 export function MarketingPerformancePanel({ records }: { records: V2CustomerRecord[] }) {
   const { state, today, date } = useDemo()
@@ -17,6 +17,10 @@ export function MarketingPerformancePanel({ records }: { records: V2CustomerReco
 
   const bounds = useMemo(() => {
     if (mode === "today") return { from: today, to: today }
+    if (mode === "yesterday") {
+      const y = addDays(today, -1)
+      return { from: y, to: y }
+    }
     if (mode === "week") return { from: addDays(today, -6), to: today }
     if (mode === "month") return { from: today.slice(0, 7) + "-01", to: today }
     if (mode === "fy") {
@@ -26,11 +30,20 @@ export function MarketingPerformancePanel({ records }: { records: V2CustomerReco
     return { from: customFrom || today, to: customTo || today }
   }, [mode, today, customFrom, customTo])
 
+  const staffTargets = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const m of state.staffMembers ?? []) {
+      if (m.role === "staff" && m.dailyTaskTarget > 0) map.set(m.name.toLowerCase(), m.dailyTaskTarget)
+    }
+    return map
+  }, [state.staffMembers])
+
   const marketers = useMemo(() => [...new Set<string>([
+    ...(state.staffMembers ?? []).filter(m => m.role === "staff" && m.automationEnabled).map(m => m.name),
     ...FOLLOW_UP_PEOPLE,
     ...state.followUps.flatMap(e => e.followUpBy ? [e.followUpBy] : []),
     ...Object.values(state.customerMeta ?? {}).flatMap(m => m.assignedTo ? [m.assignedTo] : []),
-  ])], [state.followUps, state.customerMeta])
+  ])], [state.staffMembers, state.followUps, state.customerMeta])
 
   const summary = useMemo(
     () => computeMarketingPerformance(state, records, bounds.from, bounds.to, today, marketers),
@@ -49,6 +62,7 @@ export function MarketingPerformancePanel({ records }: { records: V2CustomerReco
       <div className="inline-actions v2-perf-filters">
         <Select aria-label="Performance period" value={mode} onChange={e => setMode(e.target.value as PeriodMode)}>
           <option value="today">Today</option>
+          <option value="yesterday">Yesterday</option>
           <option value="week">This Week</option>
           <option value="month">This Month</option>
           <option value="fy">Financial Year</option>
@@ -94,16 +108,19 @@ export function MarketingPerformancePanel({ records }: { records: V2CustomerReco
           </tr>
         </thead>
         <tbody>
-          {summary.byMarketer.map(row => <tr key={row.person}>
-            <td><strong>{row.person}</strong></td>
-            <td>{row.attempts}</td>
-            <td>{row.uniqueCustomers}</td>
-            <td>
-              <div className="v2-mini-bar" title={`${row.uniqueCustomers} / ${summary.dailyTarget} (${row.targetProgress}%)`}>
-                <div style={{ width: `${row.targetProgress}%` }} />
-              </div>
-              <small className="cell-note">{row.targetProgress}%</small>
-            </td>
+          {summary.byMarketer.map(row => {
+            const target = staffTargets.get(row.person.toLowerCase()) ?? summary.dailyTarget
+            const pct = target > 0 ? Math.min(100, Math.round((row.uniqueCustomers / target) * 100)) : 0
+            return <tr key={row.person}>
+              <td><strong>{row.person}</strong></td>
+              <td>{row.attempts}</td>
+              <td>{row.uniqueCustomers}</td>
+              <td>
+                <div className="v2-mini-bar" title={`${row.uniqueCustomers} / ${target} (${pct}%)`}>
+                  <div style={{ width: `${pct}%` }} />
+                </div>
+                <small className="cell-note">{row.uniqueCustomers}/{target} ({pct}%)</small>
+              </td>
             <td>{row.requirements}</td>
             <td>{row.quotationsRequested} / {row.quotationsSent}</td>
             <td>{row.ordersConfirmed}</td>
@@ -111,7 +128,8 @@ export function MarketingPerformancePanel({ records }: { records: V2CustomerReco
             <td>{row.reactivated}</td>
             <td>{row.repeatConverted} / {row.newConverted}</td>
             <td>{inr(row.verifiedRevenuePaise)}</td>
-          </tr>)}
+          </tr>
+          })}
         </tbody>
       </table>
     </div>
