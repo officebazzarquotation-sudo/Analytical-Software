@@ -116,7 +116,7 @@ const STAFF_STARTER_ITEMS: StarterPromptItem[] = [
     tone: "green",
   },
   {
-    label: "Draft WhatsApp Message",
+    label: "Draft WhatsApp",
     description: "Polite reorder & check-in template",
     prompt: "Draft a polite WhatsApp follow-up message for a recurring customer to check if they need office supplies or a quotation.",
     icon: MessageSquareText,

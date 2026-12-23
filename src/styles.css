@@ -1048,24 +1048,25 @@ textarea.control { height: auto; min-height: 84px; padding: 8px 10px; resize: ve
 }
 .ai-chip:hover { border-color: var(--primary); background: var(--accent); color: var(--accent-foreground); }
 .ai-welcome-rich {
-  margin: 0;
-  padding: 6px 2px 4px;
-  gap: 8px;
+  margin: auto 0;
+  padding: 2px 2px;
+  gap: 7px;
 }
-.ai-welcome-rich p { max-width: 340px; font-size: 12px; }
+.ai-welcome-rich .ai-welcome-icon { width: 40px; height: 40px; }
+.ai-welcome-rich p { max-width: 340px; font-size: 12px; line-height: 1.38; }
 .ai-starter-grid {
   width: 100%;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  margin-top: 6px;
+  gap: 7px;
+  margin-top: 4px;
   text-align: left;
 }
 .ai-starter-card {
   display: flex;
   align-items: flex-start;
-  gap: 9px;
-  padding: 10px 10px;
+  gap: 8px;
+  padding: 8px 9px;
   border-radius: 10px;
   border: 1px solid var(--border);
   background: var(--card);
