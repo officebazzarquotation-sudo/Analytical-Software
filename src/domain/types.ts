@@ -40,7 +40,7 @@ export interface Invoice {
 export const RESPONSES = [
   "No response", "Sufficient stock", "Requirement expected", "Quotation required",
   "Order expected", "No requirement", "Other",
-  "Quotation sent", "Wrong number", "Awaiting response",
+  "Quotation sent", "Wrong number", "Awaiting response", "Complaint",
 ] as const
 
 export const FOLLOW_UP_PEOPLE = ["Sowmiya", "Divya", "Shinaz", "Rifya"] as const

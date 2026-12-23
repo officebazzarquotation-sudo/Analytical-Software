@@ -2,7 +2,7 @@ import type { CommunicationMethod, FollowUpInput } from "../types"
 
 export const operationalTabs = [
   ["to-contact", "To Contact"], ["in-progress", "In Progress"], ["quotation-order", "Quotation & Order"],
-  ["scheduled", "Scheduled"], ["completed", "Completed"],
+  ["complaint", "Complaint"], ["scheduled", "Scheduled"], ["completed", "Completed"],
 ] as const
 
 export const followUpTabs = [...operationalTabs, ["all", "All"]] as const
@@ -14,6 +14,7 @@ export const responseGroups = [
   ["Communication", ["No response", "Awaiting response", "Wrong number"]],
   ["Customer requirement", ["Sufficient stock", "Requirement expected", "No requirement"]],
   ["Quotation and order", ["Quotation required", "Quotation sent", "Order expected"]],
+  ["Support", ["Complaint"]],
   ["Other", ["Other"]],
 ] as const satisfies ReadonlyArray<readonly [string, readonly CustomerResponse[]]>
 
@@ -27,6 +28,7 @@ export const responseWorkflow = {
   "Order expected": { status: "Contacted", action: "Confirm order" },
   "No requirement": { status: "Completed", action: "Close current task or schedule a callback" },
   "Wrong number": { status: "Contacted", action: "Obtain correct mobile number" },
+  "Complaint": { status: "Contacted", action: "Resolve customer complaint" },
   "Other": { status: "Contacted", action: "Continue follow-up" },
 } as const satisfies Record<CustomerResponse, { status: FollowUpInput["status"]; action: string }>
 
@@ -34,10 +36,15 @@ export function isSalesResponse(response: CustomerResponse | null) {
   return response === "Quotation required" || response === "Quotation sent" || response === "Order expected"
 }
 
+export function isComplaintResponse(response: CustomerResponse | null) {
+  return response === "Complaint"
+}
+
 export function operationalTab(attempt: Pick<FollowUpInput, "response" | "status"> | null, futureCallback: boolean): OperationalTab {
   if (attempt?.status === "Completed") return "completed"
   if (futureCallback) return "scheduled"
   if (!attempt) return "to-contact"
+  if (isComplaintResponse(attempt.response)) return "complaint"
   return isSalesResponse(attempt.response) ? "quotation-order" : "in-progress"
 }
 

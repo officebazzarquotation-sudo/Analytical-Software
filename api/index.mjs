@@ -20289,7 +20289,8 @@ var RESPONSES = [
   "Other",
   "Quotation sent",
   "Wrong number",
-  "Awaiting response"
+  "Awaiting response",
+  "Complaint"
 ];
 var COMMUNICATION_METHODS = ["Phone Call", "WhatsApp", "Email"];
 var FOLLOW_UP_STATUSES = ["Pending", "Contacted", "Scheduled", "Completed"];
@@ -20299,6 +20300,7 @@ var operationalTabs = [
   ["to-contact", "To Contact"],
   ["in-progress", "In Progress"],
   ["quotation-order", "Quotation & Order"],
+  ["complaint", "Complaint"],
   ["scheduled", "Scheduled"],
   ["completed", "Completed"]
 ];
@@ -20306,10 +20308,14 @@ var followUpTabs = [...operationalTabs, ["all", "All"]];
 function isSalesResponse(response) {
   return response === "Quotation required" || response === "Quotation sent" || response === "Order expected";
 }
+function isComplaintResponse(response) {
+  return response === "Complaint";
+}
 function operationalTab(attempt, futureCallback) {
   if (attempt?.status === "Completed") return "completed";
   if (futureCallback) return "scheduled";
   if (!attempt) return "to-contact";
+  if (isComplaintResponse(attempt.response)) return "complaint";
   return isSalesResponse(attempt.response) ? "quotation-order" : "in-progress";
 }
 
@@ -20355,7 +20361,7 @@ function buildFollowUp(customer, activity, events, today, scoped = [], incomplet
     return event?.status !== "Completed";
   });
   const applies = latest && (latest.reasonIds?.length ? reasons.some((reason) => latest.reasonIds?.includes(reason.id)) : latest.purchaseDate === activity.last);
-  const activeCommunication = latest && latest.status !== "Completed" && (Boolean(latest.nextDate && external_exports.iso.date().safeParse(latest.nextDate).success) || isSalesResponse(latest.response) || Boolean(latest.taskId && ["No response", "Awaiting response", "Wrong number", "Other"].includes(latest.response)));
+  const activeCommunication = latest && latest.status !== "Completed" && (Boolean(latest.nextDate && external_exports.iso.date().safeParse(latest.nextDate).success) || isSalesResponse(latest.response) || isComplaintResponse(latest.response) || Boolean(latest.taskId && ["No response", "Awaiting response", "Wrong number", "Other"].includes(latest.response)));
   const current = latest?.status === "Completed" ? open2.length ? null : latest : applies || activeCommunication ? latest : null;
   const lastContact = history.reduce((date5, event) => !date5 || event.contactDate > date5 ? event.contactDate : date5, null);
   const nextDate = current?.nextDate && external_exports.iso.date().safeParse(current.nextDate).success ? current.nextDate : null;
@@ -22781,7 +22787,7 @@ var STAFF_TOOL_DECLARATIONS = [
     parameters: {
       type: "OBJECT",
       properties: {
-        filter: { type: "STRING", enum: ["all", "due_today", "overdue_callbacks", "scheduled", "in_progress", "quotation_order", "completed"] },
+        filter: { type: "STRING", enum: ["all", "due_today", "overdue_callbacks", "scheduled", "in_progress", "quotation_order", "complaint", "completed"] },
         staff_name: { type: "STRING", description: "Optional marketer/staff name filter (e.g. Sowmiya, Divya, Shinaz, Rifya)." },
         response: { type: "STRING", description: "Optional customer response filter (e.g. Quotation required, No response, Wrong number)." },
         limit: { type: "INTEGER", description: "Max rows to return (1 to 30, default 20)." }
@@ -22874,9 +22880,11 @@ async function executeStaffTool(sql, name, args, sources) {
     } else if (filter === "scheduled") {
       conditions.push(`ft.status = 'Scheduled' AND ft.next_date > ${pushParam(today)}::date`);
     } else if (filter === "in_progress") {
-      conditions.push(`ft.status = 'Contacted' AND coalesce(fe.response, '') NOT IN ('Quotation required', 'Quotation sent', 'Order expected')`);
+      conditions.push(`ft.status = 'Contacted' AND coalesce(fe.response, '') NOT IN ('Quotation required', 'Quotation sent', 'Order expected', 'Complaint')`);
     } else if (filter === "quotation_order") {
       conditions.push(`ft.status != 'Completed' AND fe.response IN ('Quotation required', 'Quotation sent', 'Order expected')`);
+    } else if (filter === "complaint") {
+      conditions.push(`ft.status != 'Completed' AND fe.response = 'Complaint'`);
     } else if (filter === "completed") {
       conditions.push(`ft.status = 'Completed'`);
     }

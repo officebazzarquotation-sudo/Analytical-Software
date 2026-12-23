@@ -19,6 +19,7 @@ const row = (event?: FollowUpEvent, date = today) => buildFollowUp(customer, act
 it("assigns each task once, including legacy attempts and scheduled callbacks", () => {
   const entries = [
     row(), row(attempt), row({ ...attempt, response: "Quotation sent" }),
+    row({ ...attempt, response: "Complaint" }),
     row({ ...attempt, response: "Order expected", status: "Scheduled", nextDate: "2026-12-08" }),
     row({ ...attempt, response: "No requirement", status: "Completed", nextDate: "2026-12-08" }),
   ]
@@ -27,6 +28,8 @@ it("assigns each task once, including legacy attempts and scheduled callbacks", 
     const queues = followUpQueues([entry])
     expect(operationalTabs.flatMap(([tab]) => queues[tab])).toEqual(queues.all)
   }
+  expect(row({ ...attempt, response: "Complaint", status: "Contacted" }))
+    .toMatchObject({ tab: "complaint", status: "Contacted", visible: true })
   expect(row({ ...attempt, response: "Order expected", status: "Scheduled", nextDate: today }))
     .toMatchObject({ tab: "quotation-order", status: "Contacted", callbackDue: true, nextDate: today })
   expect(row({ ...attempt, status: "Scheduled", nextDate: "" })).toMatchObject({ tab: "in-progress", callbackDue: false })
@@ -44,6 +47,7 @@ it("keeps closed episodes closed and treats a new concern as a new task", () => 
 
 it("accepts explicit overrides and same-day callbacks and rejects past dates and Pending", () => {
   expect(responseWorkflow["Wrong number"]).toEqual({ status: "Contacted", action: "Obtain correct mobile number" })
+  expect(responseWorkflow["Complaint"]).toEqual({ status: "Contacted", action: "Resolve customer complaint" })
   const schema = followUpSchema(today)
   expect(schema.safeParse({ ...attempt, response: "Quotation sent", status: "Completed" }).success).toBe(true)
   expect(schema.safeParse(attempt).success).toBe(false)
@@ -57,6 +61,7 @@ it("derives the next action and counts closed task IDs without duplicating callb
   expect(actionForResponse("Sufficient stock")).toBe("schedule")
   expect(recommendedAction("No response", "WhatsApp")).toBe("Retry contact on WhatsApp")
   expect(actionOutcome("Quotation sent", "schedule", today, today)).toEqual({ status: "Scheduled", nextDate: today, stage: "quotation-order" })
+  expect(actionOutcome("Complaint", "continue", "", today)).toEqual({ status: "Contacted", nextDate: "", stage: "complaint" })
   expect(actionOutcome("Other", "close", today, today)).toEqual({ status: "Completed", nextDate: "", stage: "completed" })
   const scheduled = { ...attempt, taskId: "task", response: "Quotation sent" as const, status: "Scheduled" as const, nextDate: today }
   expect(callbackFilter(row(scheduled), today)).toBe("today")

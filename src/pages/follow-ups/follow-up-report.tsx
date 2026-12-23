@@ -146,7 +146,7 @@ export function FollowUpReport() {
   const filterKey = JSON.stringify([tab, customerId, filters, onlyCompletedToday])
   const statusConflict = Boolean(filters.status && tab !== "all" && (
     (tab === "scheduled" && filters.status !== "Scheduled") || (tab === "completed" && filters.status !== "Completed") ||
-    (tab === "to-contact" && filters.status !== "Pending") || ((tab === "in-progress" || tab === "quotation-order") && filters.status !== "Contacted")
+    (tab === "to-contact" && filters.status !== "Pending") || ((tab === "in-progress" || tab === "quotation-order" || tab === "complaint") && filters.status !== "Contacted")
   ))
   return <>
     <PageHeader title="Follow-up Management" description="Manage daily customer communication, purchasing requirements and scheduled callbacks." />

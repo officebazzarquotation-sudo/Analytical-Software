@@ -214,7 +214,7 @@ CREATE TABLE IF NOT EXISTS follow_up_events (
   response text NOT NULL CHECK (response IN (
     'No response', 'Sufficient stock', 'Requirement expected', 'Quotation required',
     'Order expected', 'No requirement', 'Other', 'Quotation sent',
-    'Wrong number', 'Awaiting response'
+    'Wrong number', 'Awaiting response', 'Complaint'
   )),
   remarks text NOT NULL DEFAULT '' CHECK (char_length(remarks) <= 500),
   next_date date,

@@ -3,7 +3,7 @@ import type { Activity } from "../customer-activity/activity"
 import { COMMUNICATION_METHODS, FOLLOW_UP_STATUSES, RESPONSES } from "../types"
 import type { Customer, FollowUpEvent } from "../types"
 import type { FollowUpReason } from "../products/types"
-import { isSalesResponse, operationalTab } from "./workflow"
+import { isComplaintResponse, isSalesResponse, operationalTab } from "./workflow"
 
 export const mobileNumbersSchema = z.array(z.string().trim().max(32).refine(value =>
   /^DEMO-\d+-[A-Z]$/.test(value) || (/^\+?[\d ().-]+$/.test(value) && /^\d{7,15}$/.test(value.replace(/\D/g, ""))),
@@ -56,7 +56,7 @@ export function buildFollowUp(customer: Customer, activity: Activity, events: Fo
     ? reasons.some(reason => latest.reasonIds?.includes(reason.id))
     : latest.purchaseDate === activity.last)
   const activeCommunication = latest && latest.status !== "Completed" &&
-    (Boolean(latest.nextDate && z.iso.date().safeParse(latest.nextDate).success) || isSalesResponse(latest.response) ||
+    (Boolean(latest.nextDate && z.iso.date().safeParse(latest.nextDate).success) || isSalesResponse(latest.response) || isComplaintResponse(latest.response) ||
       Boolean(latest.taskId && ["No response", "Awaiting response", "Wrong number", "Other"].includes(latest.response)))
   const current = latest?.status === "Completed" ? (open.length ? null : latest) : applies || activeCommunication ? latest : null
   const lastContact = history.reduce<string | null>((date, event) => (
@@ -109,6 +109,7 @@ export function followUpQueues(rows: FollowUpRow[]) {
     "to-contact": all.filter(row => row.tab === "to-contact"),
     "in-progress": all.filter(row => row.tab === "in-progress"),
     "quotation-order": all.filter(row => row.tab === "quotation-order"),
+    complaint: all.filter(row => row.tab === "complaint"),
     scheduled: all.filter(row => row.tab === "scheduled"),
     completed: all.filter(row => row.tab === "completed"),
   }

@@ -209,7 +209,7 @@ const STAFF_TOOL_DECLARATIONS = [
     parameters: {
       type: "OBJECT",
       properties: {
-        filter: { type: "STRING", enum: ["all", "due_today", "overdue_callbacks", "scheduled", "in_progress", "quotation_order", "completed"] },
+        filter: { type: "STRING", enum: ["all", "due_today", "overdue_callbacks", "scheduled", "in_progress", "quotation_order", "complaint", "completed"] },
         staff_name: { type: "STRING", description: "Optional marketer/staff name filter (e.g. Sowmiya, Divya, Shinaz, Rifya)." },
         response: { type: "STRING", description: "Optional customer response filter (e.g. Quotation required, No response, Wrong number)." },
         limit: { type: "INTEGER", description: "Max rows to return (1 to 30, default 20)." },
@@ -309,9 +309,11 @@ async function executeStaffTool(
     } else if (filter === "scheduled") {
       conditions.push(`ft.status = 'Scheduled' AND ft.next_date > ${pushParam(today)}::date`)
     } else if (filter === "in_progress") {
-      conditions.push(`ft.status = 'Contacted' AND coalesce(fe.response, '') NOT IN ('Quotation required', 'Quotation sent', 'Order expected')`)
+      conditions.push(`ft.status = 'Contacted' AND coalesce(fe.response, '') NOT IN ('Quotation required', 'Quotation sent', 'Order expected', 'Complaint')`)
     } else if (filter === "quotation_order") {
       conditions.push(`ft.status != 'Completed' AND fe.response IN ('Quotation required', 'Quotation sent', 'Order expected')`)
+    } else if (filter === "complaint") {
+      conditions.push(`ft.status != 'Completed' AND fe.response = 'Complaint'`)
     } else if (filter === "completed") {
       conditions.push(`ft.status = 'Completed'`)
     }
