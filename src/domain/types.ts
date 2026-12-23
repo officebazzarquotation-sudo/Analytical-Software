@@ -10,6 +10,7 @@ export interface Customer {
   id: string
   name: string
   city: string
+  email?: string
   mobileNumbers?: string[]
 }
 
@@ -49,6 +50,105 @@ export type CommunicationMethod = typeof COMMUNICATION_METHODS[number]
 
 export const FOLLOW_UP_STATUSES = ["Pending", "Contacted", "Scheduled", "Completed"] as const
 
+export const FOLLOW_UP_OUTCOMES = [
+  "Not Contacted",
+  "No Response",
+  "Customer Contacted",
+  "Customer Busy",
+  "Call Back Later",
+  "No Current Requirement",
+  "Requirement Received",
+  "Quotation Requested",
+  "Quotation Sent",
+  "Order Expected",
+  "Order Confirmed",
+  "Complaint Received",
+  "Complaint Resolved",
+  "Not Interested",
+  "Invalid Contact Number",
+  "Business Closed",
+  "Do Not Contact",
+  "Other",
+] as const
+export type FollowUpOutcome = typeof FOLLOW_UP_OUTCOMES[number]
+
+export const PROSPECT_REASONS = [
+  "Product introduction",
+  "Identify customer requirements",
+  "New business enquiry",
+  "Company introduction",
+  "Product catalogue sharing",
+  "Customer information verification",
+] as const
+export type ProspectReason = typeof PROSPECT_REASONS[number]
+
+export const VERIFICATION_STATUSES = [
+  "unverified",
+  "verified",
+  "invalid_contact",
+  "business_closed",
+  "do_not_contact",
+] as const
+export type VerificationStatus = typeof VERIFICATION_STATUSES[number]
+
+export const PRIORITY_LEVELS = ["P1", "P2", "P3", "P4", "P5"] as const
+export type PriorityLevel = typeof PRIORITY_LEVELS[number]
+
+export interface CustomerFollowUpMeta {
+  customerId: string
+  assignedTo: string | null
+  assignedAt?: string | null
+  assignedBy?: string | null
+  priorityOverride: PriorityLevel | null
+  verificationStatus: VerificationStatus
+  verificationNotes: string
+  prospectReason: ProspectReason | null
+  contactSuspendedUntil: string | null
+  autoFollowupDisabled: boolean
+  updatedAt?: string | null
+}
+
+export interface OutcomeRule {
+  mode: "none" | "working_days" | "calendar_days" | "customer_date" | "suspend_days" | "disable_auto"
+  days?: number
+  defaultStatus: typeof FOLLOW_UP_STATUSES[number]
+  nextAction: string
+  verificationStatus?: VerificationStatus
+}
+
+export interface FollowUpV2Config {
+  dailyTarget: number
+  allocationRecurring: number
+  allocationReactivation: number
+  allocationDevelopment: number
+  repeatIntervalsDays: number[]
+  defaultRepeatIntervalDays: number
+  workingDays: number[]
+  outcomeRules: Record<FollowUpOutcome, OutcomeRule>
+  updatedAt?: string | null
+}
+
+export interface FollowUpAuditEntry {
+  id: number | string
+  customerId: string | null
+  actionType:
+    | "follow_up_recorded"
+    | "assignment_changed"
+    | "priority_changed"
+    | "verification_changed"
+    | "status_changed"
+    | "auto_generated"
+    | "auto_resolved"
+    | "config_changed"
+    | "import_reassessment"
+    | "suppression_changed"
+  actorUserId?: string | null
+  actorAccount: string
+  followUpBy?: string | null
+  details: Record<string, unknown>
+  createdAt: string
+}
+
 export interface FollowUpInput {
   followUpBy: string
   communicationMethod: CommunicationMethod
@@ -57,6 +157,11 @@ export interface FollowUpInput {
   remarks: string
   nextDate: string
   status: typeof FOLLOW_UP_STATUSES[number]
+  outcome?: FollowUpOutcome
+  customerRequirements?: string
+  nextTime?: string
+  nextAction?: string
+  priority?: PriorityLevel
 }
 
 export interface FollowUpEvent extends Omit<FollowUpInput, "followUpBy" | "communicationMethod"> {
@@ -68,6 +173,9 @@ export interface FollowUpEvent extends Omit<FollowUpInput, "followUpBy" | "commu
   customerId: string
   purchaseDate: string | null
   reasonIds?: string[]
+  authenticatedAccount?: string
+  previousStatus?: typeof FOLLOW_UP_STATUSES[number]
+  systemGenerated?: boolean
 }
 
 export interface Settings {
@@ -133,4 +241,7 @@ export interface DemoState {
   products: Product[]
   categories: ProductCategory[]
   coverage: Record<TransactionReportType, string>
+  customerMeta?: Record<string, CustomerFollowUpMeta>
+  followUpV2Config?: FollowUpV2Config
+  auditLog?: FollowUpAuditEntry[]
 }

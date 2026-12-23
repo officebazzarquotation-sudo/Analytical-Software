@@ -1,4 +1,7 @@
-import type { Customer, DemoState, FollowUpEvent, Invoice, Settings } from "../domain/types"
+import type {
+  Customer, CustomerFollowUpMeta, DemoState, FollowUpAuditEntry, FollowUpEvent,
+  FollowUpV2Config, Invoice, Settings,
+} from "../domain/types"
 import type { InvoiceItem, PurchasingNature } from "../domain/products/types"
 import type { DemoRepository } from "./demo-repository"
 import { clearCachedSnapshot, readCachedSnapshot, writeCachedSnapshot } from "./neon-cache"
@@ -177,13 +180,25 @@ export const neonRepository: DemoRepository = {
     return loadNeonWorkspace()
   },
   saveFollowUp: async (...args) => {
-    const res = await workspaceCall<{ ok: true; patch: { syncRevision: string; customerId: string; followUps: FollowUpEvent[]; customer?: Customer } }>("saveFollowUp", args)
-    const { syncRevision, customerId, followUps, customer } = res.patch
+    const res = await workspaceCall<{
+      ok: true
+      patch: {
+        syncRevision: string
+        customerId: string
+        followUps: FollowUpEvent[]
+        customer?: Customer
+        customerMeta?: CustomerFollowUpMeta
+      }
+    }>("saveFollowUp", args)
+    const { syncRevision, customerId, followUps, customer, customerMeta } = res.patch
     return applyPatch(current => ({
       ...current,
       syncRevision,
       customers: customer ? current.customers.map(c => c.id === customer.id ? customer : c) : current.customers,
       followUps: [...current.followUps.filter(ev => ev.customerId !== customerId), ...followUps],
+      customerMeta: customerMeta
+        ? { ...(current.customerMeta ?? {}), [customerMeta.customerId]: customerMeta }
+        : current.customerMeta,
     }))
   },
   saveCustomerMobiles: async (...args) => {
@@ -194,6 +209,55 @@ export const neonRepository: DemoRepository = {
       syncRevision,
       customers: current.customers.map(c => c.id === customer.id ? customer : c),
     }))
+  },
+  saveCustomerContact: async (customerId, mobiles, email) => {
+    const res = await workspaceCall<{ ok: true; patch: { syncRevision: string; customer: Customer } }>("saveCustomerContact", [customerId, mobiles, email])
+    const { syncRevision, customer } = res.patch
+    return applyPatch(current => ({
+      ...current,
+      syncRevision,
+      customers: current.customers.map(c => c.id === customer.id ? customer : c),
+    }))
+  },
+  saveFollowUpV2Config: async config => {
+    const res = await workspaceCall<{ ok: true; patch: { syncRevision: string; followUpV2Config: FollowUpV2Config } }>("saveFollowUpV2Config", [config])
+    const { syncRevision, followUpV2Config } = res.patch
+    return applyPatch(current => ({ ...current, syncRevision, followUpV2Config }))
+  },
+  assignCustomers: async assignments => {
+    const res = await workspaceCall<{ ok: true; patch: { syncRevision: string; updatedMeta: CustomerFollowUpMeta[] } }>("assignCustomers", [assignments])
+    const { syncRevision, updatedMeta } = res.patch
+    return applyPatch(current => {
+      const nextMeta = { ...(current.customerMeta ?? {}) }
+      for (const meta of updatedMeta) nextMeta[meta.customerId] = meta
+      return { ...current, syncRevision, customerMeta: nextMeta }
+    })
+  },
+  overrideCustomerPriority: async (customerId, priority) => {
+    const res = await workspaceCall<{ ok: true; patch: { syncRevision: string; customerMeta?: CustomerFollowUpMeta } }>("overrideCustomerPriority", [customerId, priority])
+    const { syncRevision, customerMeta } = res.patch
+    return applyPatch(current => ({
+      ...current,
+      syncRevision,
+      customerMeta: customerMeta
+        ? { ...(current.customerMeta ?? {}), [customerMeta.customerId]: customerMeta }
+        : current.customerMeta,
+    }))
+  },
+  updateCustomerVerification: async (customerId, patch) => {
+    const res = await workspaceCall<{ ok: true; patch: { syncRevision: string; customerMeta?: CustomerFollowUpMeta } }>("updateCustomerVerification", [customerId, patch])
+    const { syncRevision, customerMeta } = res.patch
+    return applyPatch(current => ({
+      ...current,
+      syncRevision,
+      customerMeta: customerMeta
+        ? { ...(current.customerMeta ?? {}), [customerMeta.customerId]: customerMeta }
+        : current.customerMeta,
+    }))
+  },
+  getCustomerAuditLog: async customerId => {
+    const res = await workspaceCall<{ entries: FollowUpAuditEntry[] }>("getCustomerAuditLog", [customerId])
+    return res.entries
   },
   saveProduct: async (...args) => {
     const res = await workspaceCall<{ ok: true; patch: { syncRevision: string; productId: string; categoryId: string; nature: PurchasingNature } }>("saveProduct", args)

@@ -20294,6 +20294,42 @@ var RESPONSES = [
 ];
 var COMMUNICATION_METHODS = ["Phone Call", "WhatsApp", "Email"];
 var FOLLOW_UP_STATUSES = ["Pending", "Contacted", "Scheduled", "Completed"];
+var FOLLOW_UP_OUTCOMES = [
+  "Not Contacted",
+  "No Response",
+  "Customer Contacted",
+  "Customer Busy",
+  "Call Back Later",
+  "No Current Requirement",
+  "Requirement Received",
+  "Quotation Requested",
+  "Quotation Sent",
+  "Order Expected",
+  "Order Confirmed",
+  "Complaint Received",
+  "Complaint Resolved",
+  "Not Interested",
+  "Invalid Contact Number",
+  "Business Closed",
+  "Do Not Contact",
+  "Other"
+];
+var PROSPECT_REASONS = [
+  "Product introduction",
+  "Identify customer requirements",
+  "New business enquiry",
+  "Company introduction",
+  "Product catalogue sharing",
+  "Customer information verification"
+];
+var VERIFICATION_STATUSES = [
+  "unverified",
+  "verified",
+  "invalid_contact",
+  "business_closed",
+  "do_not_contact"
+];
+var PRIORITY_LEVELS = ["P1", "P2", "P3", "P4", "P5"];
 
 // src/domain/follow-ups/workflow.ts
 var operationalTabs = [
@@ -20386,6 +20422,148 @@ function buildFollowUp(customer, activity, events, today, scoped = [], incomplet
     visible,
     immediate: visible && tab !== "completed" && tab !== "scheduled"
   };
+}
+
+// src/domain/follow-ups/v2.ts
+var CUSTOMER_SEGMENTS = [
+  {
+    key: "current-fy-overdue",
+    label: "Current FY Overdue",
+    shortLabel: "Current FY",
+    majorCategory: "Recurring Purchase Follow-up",
+    description: "3+ purchase dates, past 7-day grace period, purchased in current FY."
+  },
+  {
+    key: "reactivation",
+    label: "Customer Reactivation",
+    shortLabel: "Reactivation",
+    majorCategory: "Recurring Purchase Follow-up",
+    description: "3+ purchase dates, past 7-day grace period, last purchased in a previous FY."
+  },
+  {
+    key: "repeat-dev",
+    label: "Repeat Purchase Development",
+    shortLabel: "Repeat Dev",
+    majorCategory: "Repeat Purchase Development",
+    description: "Customers with 1 or 2 distinct purchase dates for repeat conversion."
+  },
+  {
+    key: "new-business",
+    label: "New Business Development",
+    shortLabel: "New Business",
+    majorCategory: "New Business Development",
+    description: "Contacts without recorded invoices (verify before campaign outreach)."
+  },
+  {
+    key: "grace-period",
+    label: "Grace Period",
+    shortLabel: "Grace Period",
+    majorCategory: "Active Customer Monitoring",
+    description: "Recurring customers within the fixed 7-calendar-day grace period."
+  },
+  {
+    key: "active",
+    label: "Active Customers",
+    shortLabel: "Active",
+    majorCategory: "Active Customer Monitoring",
+    description: "Active recurring customers whose expected purchase date has not arrived."
+  }
+];
+var SEGMENT_LABELS = Object.fromEntries(
+  CUSTOMER_SEGMENTS.map((s) => [s.key, s.label])
+);
+var DEFAULT_OUTCOME_RULES = {
+  "Not Contacted": { mode: "none", defaultStatus: "Pending", nextAction: "Contact customer" },
+  "No Response": { mode: "working_days", days: 2, defaultStatus: "Scheduled", nextAction: "Retry contact after 2 working days" },
+  "Customer Contacted": { mode: "none", defaultStatus: "Contacted", nextAction: "Continue follow-up" },
+  "Customer Busy": { mode: "working_days", days: 1, defaultStatus: "Scheduled", nextAction: "Retry contact after 1 working day" },
+  "Call Back Later": { mode: "customer_date", defaultStatus: "Scheduled", nextAction: "Call back on requested date" },
+  "No Current Requirement": { mode: "calendar_days", days: 30, defaultStatus: "Scheduled", nextAction: "Follow up after 30 days" },
+  "Requirement Received": { mode: "none", defaultStatus: "Contacted", nextAction: "Move to In Progress & process requirement" },
+  "Quotation Requested": { mode: "none", defaultStatus: "Contacted", nextAction: "Prepare & send quotation" },
+  "Quotation Sent": { mode: "working_days", days: 3, defaultStatus: "Scheduled", nextAction: "Follow up quotation after 3 working days" },
+  "Order Expected": { mode: "calendar_days", days: 7, defaultStatus: "Scheduled", nextAction: "Confirm order in 7 days" },
+  "Order Confirmed": { mode: "none", defaultStatus: "Completed", nextAction: "Complete task & track invoice confirmation" },
+  "Complaint Received": { mode: "none", defaultStatus: "Contacted", nextAction: "Resolve customer complaint" },
+  "Complaint Resolved": { mode: "none", defaultStatus: "Completed", nextAction: "Complete complaint task" },
+  "Not Interested": { mode: "suspend_days", days: 90, defaultStatus: "Completed", nextAction: "Suspend marketing follow-up for 90 days" },
+  "Invalid Contact Number": { mode: "none", defaultStatus: "Contacted", nextAction: "Move to contact verification", verificationStatus: "invalid_contact" },
+  "Business Closed": { mode: "disable_auto", defaultStatus: "Completed", nextAction: "Disable automatic follow-up", verificationStatus: "business_closed" },
+  "Do Not Contact": { mode: "disable_auto", defaultStatus: "Completed", nextAction: "Suppress marketing follow-ups until reversed", verificationStatus: "do_not_contact" },
+  "Other": { mode: "none", defaultStatus: "Contacted", nextAction: "Continue follow-up" }
+};
+var DEFAULT_V2_CONFIG = {
+  dailyTarget: 20,
+  allocationRecurring: 10,
+  allocationReactivation: 5,
+  allocationDevelopment: 5,
+  repeatIntervalsDays: [30, 60, 90, 180],
+  defaultRepeatIntervalDays: 30,
+  workingDays: [1, 2, 3, 4, 5, 6],
+  // Monday–Saturday
+  outcomeRules: DEFAULT_OUTCOME_RULES
+};
+function normalizeV2Config(raw) {
+  const rules = { ...DEFAULT_OUTCOME_RULES };
+  if (raw?.outcomeRules && typeof raw.outcomeRules === "object") {
+    for (const outcome of FOLLOW_UP_OUTCOMES) {
+      const override = raw.outcomeRules[outcome];
+      if (override && typeof override === "object") {
+        rules[outcome] = { ...DEFAULT_OUTCOME_RULES[outcome], ...override };
+      }
+    }
+  }
+  const intervals = Array.isArray(raw?.repeatIntervalsDays) ? [...new Set(raw.repeatIntervalsDays.map(Number).filter((n) => Number.isInteger(n) && n >= 1 && n <= 365))].sort((a, b) => a - b) : DEFAULT_V2_CONFIG.repeatIntervalsDays;
+  const workingDays = Array.isArray(raw?.workingDays) ? [...new Set(raw.workingDays.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6))].sort((a, b) => a - b) : DEFAULT_V2_CONFIG.workingDays;
+  return {
+    dailyTarget: clampInt(raw?.dailyTarget, 20, 1, 500),
+    allocationRecurring: clampInt(raw?.allocationRecurring, 10, 0, 500),
+    allocationReactivation: clampInt(raw?.allocationReactivation, 5, 0, 500),
+    allocationDevelopment: clampInt(raw?.allocationDevelopment, 5, 0, 500),
+    repeatIntervalsDays: intervals.length ? intervals : DEFAULT_V2_CONFIG.repeatIntervalsDays,
+    defaultRepeatIntervalDays: clampInt(raw?.defaultRepeatIntervalDays, intervals[0] ?? 30, 1, 365),
+    workingDays: workingDays.length ? workingDays : DEFAULT_V2_CONFIG.workingDays,
+    outcomeRules: rules,
+    updatedAt: raw?.updatedAt ?? null
+  };
+}
+function clampInt(value2, fallback, min, max) {
+  const n = Math.trunc(Number(value2));
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+function mapOutcomeToLegacyResponse(outcome) {
+  switch (outcome) {
+    case "No Response":
+    case "Not Contacted":
+      return "No response";
+    case "Customer Busy":
+    case "Call Back Later":
+    case "Customer Contacted":
+      return "Awaiting response";
+    case "No Current Requirement":
+    case "Not Interested":
+    case "Business Closed":
+    case "Do Not Contact":
+      return "No requirement";
+    case "Requirement Received":
+      return "Requirement expected";
+    case "Quotation Requested":
+      return "Quotation required";
+    case "Quotation Sent":
+      return "Quotation sent";
+    case "Order Expected":
+    case "Order Confirmed":
+      return "Order expected";
+    case "Complaint Received":
+    case "Complaint Resolved":
+      return "Complaint";
+    case "Invalid Contact Number":
+      return "Wrong number";
+    case "Other":
+    default:
+      return "Other";
+  }
 }
 
 // src/services/import-deletion.ts
@@ -20775,6 +20953,7 @@ function mapCustomer(row) {
     id: row.id,
     name: row.name,
     city: row.city ?? "",
+    email: row.email ?? "",
     mobileNumbers: Array.isArray(row.mobile_numbers) ? row.mobile_numbers : []
   };
 }
@@ -20792,8 +20971,106 @@ function mapFollowUp(row) {
     nextDate: row.next_date ?? "",
     status: row.status,
     reasonIds: Array.isArray(row.reason_ids) ? row.reason_ids : [],
-    createdAt: row.created_at ?? void 0
+    createdAt: row.created_at ?? void 0,
+    authenticatedAccount: row.authenticated_account ?? void 0,
+    outcome: row.outcome ?? void 0,
+    customerRequirements: row.customer_requirements ?? void 0,
+    nextTime: row.next_time ?? void 0,
+    nextAction: row.next_action ?? void 0,
+    priority: row.priority ?? void 0,
+    previousStatus: row.previous_status ?? void 0,
+    systemGenerated: Boolean(row.system_generated)
   };
+}
+function mapMetaRow(row) {
+  return {
+    customerId: row.customer_id,
+    assignedTo: row.assigned_to ?? null,
+    assignedAt: row.assigned_at ?? null,
+    assignedBy: row.assigned_by ?? null,
+    priorityOverride: row.priority_override ?? null,
+    verificationStatus: row.verification_status ?? "unverified",
+    verificationNotes: row.verification_notes ?? "",
+    prospectReason: row.prospect_reason ?? null,
+    contactSuspendedUntil: row.contact_suspended_until ?? null,
+    autoFollowupDisabled: Boolean(row.auto_followup_disabled),
+    updatedAt: row.updated_at ?? null
+  };
+}
+function mapConfigRow(row) {
+  if (!row) return DEFAULT_V2_CONFIG;
+  return normalizeV2Config({
+    dailyTarget: Number(row.daily_target),
+    allocationRecurring: Number(row.allocation_recurring),
+    allocationReactivation: Number(row.allocation_reactivation),
+    allocationDevelopment: Number(row.allocation_development),
+    repeatIntervalsDays: row.repeat_intervals_days,
+    defaultRepeatIntervalDays: Number(row.default_repeat_interval_days),
+    workingDays: row.working_days,
+    outcomeRules: row.outcome_rules,
+    updatedAt: row.updated_at ?? null
+  });
+}
+function mapAuditRow(row) {
+  return {
+    id: row.id,
+    customerId: row.customer_id ?? null,
+    actionType: row.action_type,
+    actorUserId: row.actor_user_id ?? null,
+    actorAccount: row.actor_account ?? "",
+    followUpBy: row.follow_up_by ?? null,
+    details: row.details ?? {},
+    createdAt: row.created_at
+  };
+}
+async function safeQuery(sql, text2, params) {
+  try {
+    return await sql.query(text2, params);
+  } catch (err) {
+    const code = err?.code;
+    if (code === "42P01" || code === "42703") return [];
+    throw err;
+  }
+}
+var FOLLOW_UP_SELECT = `
+  SELECT id, customer_id, task_id, follow_up_by, communication_method,
+         contact_date::text AS contact_date, purchase_date::text AS purchase_date,
+         response, remarks, next_date::text AS next_date, status, reason_ids,
+         created_at::text AS created_at,
+         authenticated_account, outcome, customer_requirements, next_time,
+         next_action, priority, previous_status, system_generated
+    FROM follow_up_events
+`;
+var FOLLOW_UP_SELECT_LEGACY = `
+  SELECT id, customer_id, task_id, follow_up_by, communication_method,
+         contact_date::text AS contact_date, purchase_date::text AS purchase_date,
+         response, remarks, next_date::text AS next_date, status, reason_ids,
+         created_at::text AS created_at
+    FROM follow_up_events
+`;
+async function loadFollowUpEvents(sql, customerId) {
+  try {
+    const text2 = customerId ? `${FOLLOW_UP_SELECT} WHERE customer_id = $1 ORDER BY created_at ASC, id ASC` : `${FOLLOW_UP_SELECT} ORDER BY created_at ASC, id ASC`;
+    return await sql.query(text2, customerId ? [customerId] : void 0);
+  } catch (err) {
+    if (err?.code === "42703") {
+      const text2 = customerId ? `${FOLLOW_UP_SELECT_LEGACY} WHERE customer_id = $1 ORDER BY created_at ASC, id ASC` : `${FOLLOW_UP_SELECT_LEGACY} ORDER BY created_at ASC, id ASC`;
+      return await sql.query(text2, customerId ? [customerId] : void 0);
+    }
+    throw err;
+  }
+}
+async function loadCustomerRows(sql, customerId) {
+  try {
+    const text2 = customerId ? `SELECT id, name, city, email, mobile_numbers FROM customers WHERE id = $1` : `SELECT id, name, city, email, mobile_numbers FROM customers ORDER BY name`;
+    return await sql.query(text2, customerId ? [customerId] : void 0);
+  } catch (err) {
+    if (err?.code === "42703") {
+      const text2 = customerId ? `SELECT id, name, city, mobile_numbers FROM customers WHERE id = $1` : `SELECT id, name, city, mobile_numbers FROM customers ORDER BY name`;
+      return await sql.query(text2, customerId ? [customerId] : void 0);
+    }
+    throw err;
+  }
 }
 function mapInvoice(row, isOwner) {
   if (!isOwner) {
@@ -20873,19 +21150,14 @@ async function loadBootstrapState(sql, role) {
     syncState,
     countsRow,
     importRows,
-    deletedRows
+    deletedRows,
+    metaRows,
+    configRows
   ] = await Promise.all([
-    sql.query(`SELECT id, name, city, mobile_numbers FROM customers ORDER BY name`),
+    loadCustomerRows(sql),
     sql.query(`SELECT id, name FROM product_categories ORDER BY name`),
     sql.query(`SELECT id, name, normalized_name, category_id, nature, unit, active FROM products ORDER BY name`),
-    sql.query(
-      `SELECT id, customer_id, task_id, follow_up_by, communication_method,
-              contact_date::text AS contact_date, purchase_date::text AS purchase_date,
-              response, remarks, next_date::text AS next_date, status, reason_ids,
-              created_at::text AS created_at
-         FROM follow_up_events
-        ORDER BY created_at ASC, id ASC`
-    ),
+    loadFollowUpEvents(sql),
     sql.query(`SELECT report_type, coverage_start::text AS coverage_start, covered_through::text AS covered_through FROM report_coverage`),
     sql.query(`SELECT company_name, financial_year, amount_type, date_format, theme FROM workspace_settings WHERE id = 1`),
     sql.query(`SELECT notification_id FROM read_notifications`),
@@ -20895,6 +21167,8 @@ async function loadBootstrapState(sql, role) {
         (SELECT count(*)::int FROM invoices) AS invoice_count,
         (SELECT count(*)::int FROM invoice_items) AS item_count`
     ),
+    // Both Owner and Staff receive non-financial import metadata so Data Coverage
+    // displays the accurate latest successful import date on both accounts.
     isOwner ? sql.query(
       `SELECT id, report_type, source_label, imported_at::text AS imported_at,
                   added_count, duplicate_count, rejected_count, total_count, unmatched_count,
@@ -20903,12 +21177,35 @@ async function loadBootstrapState(sql, role) {
                   latest_transaction::text AS latest_transaction, duplicate_refs, workbook_summary
              FROM import_runs
             ORDER BY imported_at DESC`
-    ) : Promise.resolve([]),
+    ) : sql.query(
+      `SELECT id, report_type, source_label, imported_at::text AS imported_at,
+                  added_count, duplicate_count, rejected_count,
+                  coverage_through::text AS coverage_through,
+                  reported_from::text AS reported_from, reported_to::text AS reported_to,
+                  latest_transaction::text AS latest_transaction
+             FROM import_runs
+            ORDER BY imported_at DESC`
+    ),
     isOwner ? sql.query(
       `SELECT record_snapshot, deleted_at::text AS deleted_at, removed_count, shared_count, dependent_count, backup_label
              FROM deleted_import_runs
             ORDER BY deleted_at DESC`
-    ) : Promise.resolve([])
+    ) : Promise.resolve([]),
+    safeQuery(
+      sql,
+      `SELECT customer_id, assigned_to, assigned_at::text AS assigned_at, assigned_by,
+              priority_override, verification_status, verification_notes, prospect_reason,
+              contact_suspended_until::text AS contact_suspended_until, auto_followup_disabled,
+              updated_at::text AS updated_at
+         FROM customer_follow_up_meta`
+    ),
+    safeQuery(
+      sql,
+      `SELECT daily_target, allocation_recurring, allocation_reactivation, allocation_development,
+              repeat_intervals_days, default_repeat_interval_days, working_days, outcome_rules,
+              updated_at::text AS updated_at
+         FROM follow_up_v2_config WHERE id = 1`
+    )
   ]);
   const coverage = { invoice: "", items: "" };
   const coverageStart = {};
@@ -20925,7 +21222,7 @@ async function loadBootstrapState(sql, role) {
     theme: sRow.theme
   } : defaultSettings;
   const counts2 = countsRow[0];
-  const imports = isOwner ? importRows.map((row) => ({
+  const imports = importRows.map((row) => ({
     id: row.id,
     reportType: row.report_type,
     fileName: row.source_label,
@@ -20933,17 +21230,22 @@ async function loadBootstrapState(sql, role) {
     added: Number(row.added_count),
     duplicates: Number(row.duplicate_count),
     rejected: Number(row.rejected_count),
-    total: row.total_count ?? void 0,
-    unmatched: row.unmatched_count ?? void 0,
-    review: row.review_count ?? void 0,
-    replacements: row.replacements_count ?? void 0,
+    total: isOwner ? row.total_count ?? void 0 : void 0,
+    unmatched: isOwner ? row.unmatched_count ?? void 0 : void 0,
+    review: isOwner ? row.review_count ?? void 0 : void 0,
+    replacements: isOwner ? row.replacements_count ?? void 0 : void 0,
     coverageThrough: row.coverage_through ?? void 0,
     reportedFrom: row.reported_from ?? void 0,
     reportedTo: row.reported_to ?? void 0,
     latestTransaction: row.latest_transaction ?? void 0,
-    duplicateRefs: row.duplicate_refs ?? void 0,
-    workbook: row.workbook_summary ?? void 0
-  })) : [];
+    duplicateRefs: isOwner ? row.duplicate_refs ?? void 0 : void 0,
+    workbook: isOwner ? row.workbook_summary ?? void 0 : void 0
+  }));
+  const customerMeta = {};
+  for (const row of metaRows) {
+    customerMeta[row.customer_id] = mapMetaRow(row);
+  }
+  const followUpV2Config = mapConfigRow(configRows[0]);
   const deletedImports = isOwner ? deletedRows.map((row) => ({
     record: row.record_snapshot,
     deletedAt: row.deleted_at,
@@ -20973,6 +21275,8 @@ async function loadBootstrapState(sql, role) {
     readNotifications: readRows.map((row) => row.notification_id),
     settings,
     coverage,
+    customerMeta,
+    followUpV2Config,
     syncRevision: syncState.revision,
     invoiceCount: Number(counts2?.invoice_count ?? 0),
     itemCount: Number(counts2?.item_count ?? 0),
@@ -21059,19 +21363,14 @@ async function loadWorkspaceState(sql, role) {
     invoiceRows,
     itemRows,
     importRows,
-    deletedRows
+    deletedRows,
+    metaRows,
+    configRows
   ] = await Promise.all([
-    sql.query(`SELECT id, name, city, mobile_numbers FROM customers ORDER BY name`),
+    loadCustomerRows(sql),
     sql.query(`SELECT id, name FROM product_categories ORDER BY name`),
     sql.query(`SELECT id, name, normalized_name, category_id, nature, unit, active FROM products ORDER BY name`),
-    sql.query(
-      `SELECT id, customer_id, task_id, follow_up_by, communication_method,
-              contact_date::text AS contact_date, purchase_date::text AS purchase_date,
-              response, remarks, next_date::text AS next_date, status, reason_ids,
-              created_at::text AS created_at
-         FROM follow_up_events
-        ORDER BY created_at ASC, id ASC`
-    ),
+    loadFollowUpEvents(sql),
     sql.query(`SELECT report_type, coverage_start::text AS coverage_start, covered_through::text AS covered_through FROM report_coverage`),
     sql.query(`SELECT company_name, financial_year, amount_type, date_format, theme FROM workspace_settings WHERE id = 1`),
     sql.query(`SELECT notification_id FROM read_notifications`),
@@ -21120,14 +21419,24 @@ async function loadWorkspaceState(sql, role) {
       `SELECT record_snapshot, deleted_at::text AS deleted_at, removed_count, shared_count, dependent_count, backup_label
              FROM deleted_import_runs
             ORDER BY deleted_at DESC`
-    ) : Promise.resolve([])
+    ) : Promise.resolve([]),
+    safeQuery(
+      sql,
+      `SELECT customer_id, assigned_to, assigned_at::text AS assigned_at, assigned_by,
+              priority_override, verification_status, verification_notes, prospect_reason,
+              contact_suspended_until::text AS contact_suspended_until, auto_followup_disabled,
+              updated_at::text AS updated_at
+         FROM customer_follow_up_meta`
+    ),
+    safeQuery(
+      sql,
+      `SELECT daily_target, allocation_recurring, allocation_reactivation, allocation_development,
+              repeat_intervals_days, default_repeat_interval_days, working_days, outcome_rules,
+              updated_at::text AS updated_at
+         FROM follow_up_v2_config WHERE id = 1`
+    )
   ]);
-  const customers = customerRows.map((row) => ({
-    id: row.id,
-    name: row.name,
-    city: row.city ?? "",
-    mobileNumbers: Array.isArray(row.mobile_numbers) ? row.mobile_numbers : []
-  }));
+  const customers = customerRows.map(mapCustomer);
   const categories = categoryRows.map((row) => ({
     id: row.id,
     name: row.name
@@ -21141,21 +21450,7 @@ async function loadWorkspaceState(sql, role) {
     unit: row.unit,
     active: row.active
   }));
-  const followUps = followUpRows.map((row) => ({
-    id: row.id,
-    customerId: row.customer_id,
-    taskId: row.task_id ?? void 0,
-    followUpBy: row.follow_up_by ?? void 0,
-    communicationMethod: row.communication_method ?? void 0,
-    contactDate: row.contact_date,
-    purchaseDate: row.purchase_date ?? null,
-    response: row.response,
-    remarks: row.remarks ?? "",
-    nextDate: row.next_date ?? "",
-    status: row.status,
-    reasonIds: Array.isArray(row.reason_ids) ? row.reason_ids : [],
-    createdAt: row.created_at ?? void 0
-  }));
+  const followUps = followUpRows.map(mapFollowUp);
   const coverage = { invoice: "", items: "" };
   const coverageStart = {};
   for (const row of coverageRows) {
@@ -21245,7 +21540,7 @@ async function loadWorkspaceState(sql, role) {
       sheet: row.source_sheet ?? void 0
     }
   }));
-  const imports = isOwner ? importRows.map((row) => ({
+  const imports = importRows.map((row) => ({
     id: row.id,
     reportType: row.report_type,
     fileName: row.source_label,
@@ -21253,17 +21548,22 @@ async function loadWorkspaceState(sql, role) {
     added: Number(row.added_count),
     duplicates: Number(row.duplicate_count),
     rejected: Number(row.rejected_count),
-    total: row.total_count ?? void 0,
-    unmatched: row.unmatched_count ?? void 0,
-    review: row.review_count ?? void 0,
-    replacements: row.replacements_count ?? void 0,
+    total: isOwner ? row.total_count ?? void 0 : void 0,
+    unmatched: isOwner ? row.unmatched_count ?? void 0 : void 0,
+    review: isOwner ? row.review_count ?? void 0 : void 0,
+    replacements: isOwner ? row.replacements_count ?? void 0 : void 0,
     coverageThrough: row.coverage_through ?? void 0,
     reportedFrom: row.reported_from ?? void 0,
     reportedTo: row.reported_to ?? void 0,
     latestTransaction: row.latest_transaction ?? void 0,
-    duplicateRefs: row.duplicate_refs ?? void 0,
-    workbook: row.workbook_summary ?? void 0
-  })) : [];
+    duplicateRefs: isOwner ? row.duplicate_refs ?? void 0 : void 0,
+    workbook: isOwner ? row.workbook_summary ?? void 0 : void 0
+  }));
+  const customerMeta = {};
+  for (const row of metaRows) {
+    customerMeta[row.customer_id] = mapMetaRow(row);
+  }
+  const followUpV2Config = mapConfigRow(configRows[0]);
   const deletedImports = isOwner ? deletedRows.map((row) => ({
     record: row.record_snapshot,
     deletedAt: row.deleted_at,
@@ -21287,6 +21587,8 @@ async function loadWorkspaceState(sql, role) {
     products,
     categories,
     coverage,
+    customerMeta,
+    followUpV2Config,
     syncRevision: syncState.revision
   };
 }
@@ -21307,7 +21609,7 @@ async function saveCustomerMobilesDb(sql, customerId, edit) {
   const sync = await getSyncState(sql);
   return { syncRevision: sync.revision, customer: mapCustomer({ ...row, mobile_numbers: mobiles }) };
 }
-async function saveFollowUpDb(sql, role, recordedByUserId, customerId, purchaseDate, input2, expectedReasonIds, mobileEdit2, submissionId) {
+async function saveFollowUpDb(sql, role, recordedByUserId, customerId, purchaseDate, input2, expectedReasonIds, mobileEdit2, submissionId, v2Extra) {
   const id = "follow-up-" + (submissionId ?? randomUUID2());
   if (submissionId) {
     const existing = await sql.query(`SELECT id, customer_id FROM follow_up_events WHERE id = $1 OR submission_id = $2 LIMIT 1`, [id, submissionId]);
@@ -21315,14 +21617,7 @@ async function saveFollowUpDb(sql, role, recordedByUserId, customerId, purchaseD
     if (found) {
       if (found.customer_id === customerId) {
         const [evRows, sync2] = await Promise.all([
-          sql.query(
-            `SELECT id, customer_id, task_id, follow_up_by, communication_method,
-                    contact_date::text AS contact_date, purchase_date::text AS purchase_date,
-                    response, remarks, next_date::text AS next_date, status, reason_ids,
-                    created_at::text AS created_at
-               FROM follow_up_events WHERE customer_id = $1 ORDER BY created_at ASC, id ASC`,
-            [customerId]
-          ),
+          loadFollowUpEvents(sql, customerId),
           getSyncState(sql)
         ]);
         return { syncRevision: sync2.revision, customerId, followUps: evRows.map(mapFollowUp) };
@@ -21331,20 +21626,23 @@ async function saveFollowUpDb(sql, role, recordedByUserId, customerId, purchaseD
     }
   }
   const today = businessToday();
-  const data = followUpSchema(today).parse(input2);
+  const outcome = v2Extra?.outcome ?? input2.outcome;
+  const normalizedInput = {
+    ...input2,
+    response: outcome ? mapOutcomeToLegacyResponse(outcome) : input2.response
+  };
+  const data = followUpSchema(today).parse(normalizedInput);
+  const customerRequirements = (v2Extra?.customerRequirements ?? input2.customerRequirements ?? "").trim().slice(0, 1e3);
+  const nextTime = (v2Extra?.nextTime ?? input2.nextTime ?? "").trim().slice(0, 10) || null;
+  const nextAction = (v2Extra?.nextAction ?? input2.nextAction ?? "").trim().slice(0, 160) || null;
+  const priority = v2Extra?.priority ?? input2.priority ?? null;
+  const actorAccount = (v2Extra?.actorAccount ?? role).trim().slice(0, 100);
   const isOwner = role === "owner";
-  const [customerRows, categoryRows, productRows, eventRows, coverageRows, settingsRows, invoiceRows, itemRows] = await Promise.all([
-    sql.query(`SELECT id, name, city, mobile_numbers FROM customers WHERE id = $1`, [customerId]),
+  const [customerRows, categoryRows, productRows, eventRows, coverageRows, settingsRows, invoiceRows, itemRows, metaRows] = await Promise.all([
+    loadCustomerRows(sql, customerId),
     sql.query(`SELECT id, name FROM product_categories`),
     sql.query(`SELECT id, name, normalized_name, category_id, nature, unit, active FROM products`),
-    sql.query(
-      `SELECT id, customer_id, task_id, follow_up_by, communication_method,
-              contact_date::text AS contact_date, purchase_date::text AS purchase_date,
-              response, remarks, next_date::text AS next_date, status, reason_ids,
-              created_at::text AS created_at
-         FROM follow_up_events WHERE customer_id = $1 ORDER BY created_at ASC, id ASC`,
-      [customerId]
-    ),
+    loadFollowUpEvents(sql, customerId),
     sql.query(`SELECT report_type, coverage_start::text AS coverage_start, covered_through::text AS covered_through FROM report_coverage`),
     sql.query(`SELECT company_name, financial_year, amount_type, date_format, theme FROM workspace_settings WHERE id = 1`),
     sql.query(
@@ -21360,11 +21658,21 @@ async function saveFollowUpDb(sql, role, recordedByUserId, customerId, purchaseD
          JOIN invoices i ON i.bill_no = ii.invoice_bill_no
         WHERE i.customer_id = $1`,
       [customerId]
+    ),
+    safeQuery(
+      sql,
+      `SELECT customer_id, assigned_to, assigned_at::text AS assigned_at, assigned_by,
+              priority_override, verification_status, verification_notes, prospect_reason,
+              contact_suspended_until::text AS contact_suspended_until, auto_followup_disabled,
+              updated_at::text AS updated_at
+         FROM customer_follow_up_meta WHERE customer_id = $1`,
+      [customerId]
     )
   ]);
   const custRow = customerRows[0];
   if (!custRow) throw new Error("Customer was not found.");
   const customer = mapCustomer(custRow);
+  const existingMeta = metaRows[0] ? mapMetaRow(metaRows[0]) : void 0;
   const coverage = { invoice: "", items: "" };
   const coverageStart = {};
   for (const row of coverageRows) {
@@ -21408,7 +21716,7 @@ async function saveFollowUpDb(sql, role, recordedByUserId, customerId, purchaseD
     throw new Error("This customer has a newer purchase. Close and reopen the follow-up to refresh it.");
   }
   const reasonIds = account.followUp.reasons.map((reason) => reason.id);
-  if (expectedReasonIds && expectedReasonIds.slice().sort().join(",") !== account.followUp.allReasons.map((reason) => reason.id).sort().join(",")) {
+  if (expectedReasonIds && expectedReasonIds.length > 0 && account.followUp.allReasons.length > 0 && expectedReasonIds.slice().sort().join(",") !== account.followUp.allReasons.map((reason) => reason.id).sort().join(",")) {
     throw new Error("This customer\u2019s purchase recommendations changed. Close and reopen the follow-up to refresh it.");
   }
   let updatedMobiles = null;
@@ -21419,8 +21727,19 @@ async function saveFollowUpDb(sql, role, recordedByUserId, customerId, purchaseD
     }
     updatedMobiles = mobileNumbersSchema.parse(mobileEdit2.after);
   }
+  const previousStatus = account.followUp.currentInteraction?.status ?? "Pending";
   const taskId = account.followUp.tab === "completed" ? id : account.followUp.currentInteraction?.taskId ?? account.followUp.attemptId ?? id;
   const createdAt = (/* @__PURE__ */ new Date()).toISOString();
+  const nextVerification = v2Extra?.verificationStatus ?? (outcome === "Invalid Contact Number" ? "invalid_contact" : outcome === "Business Closed" ? "business_closed" : outcome === "Do Not Contact" ? "do_not_contact" : existingMeta?.verificationStatus ?? "unverified");
+  const nextSuspendUntil = v2Extra?.suspendUntil !== void 0 ? v2Extra.suspendUntil : existingMeta?.contactSuspendedUntil ?? null;
+  const nextAutoDisabled = v2Extra?.autoFollowupDisabled !== void 0 ? v2Extra.autoFollowupDisabled : outcome === "Business Closed" || outcome === "Do Not Contact" ? true : existingMeta?.autoFollowupDisabled ?? false;
+  const nextProspectReason = v2Extra?.prospectReason !== void 0 ? v2Extra.prospectReason : existingMeta?.prospectReason ?? null;
+  if (role === "staff" && (existingMeta?.verificationStatus === "do_not_contact" || existingMeta?.verificationStatus === "business_closed") && nextVerification !== existingMeta.verificationStatus) {
+    throw new Error("Only the Owner can reverse Do Not Contact or Business Closed status.");
+  }
+  const metaChanged = Boolean(
+    v2Extra?.verificationStatus !== void 0 || v2Extra?.suspendUntil !== void 0 || v2Extra?.autoFollowupDisabled !== void 0 || v2Extra?.prospectReason !== void 0 || outcome === "Invalid Contact Number" || outcome === "Business Closed" || outcome === "Do Not Contact" || outcome === "Not Interested"
+  );
   const statements = [
     ...updatedMobiles !== null ? [sql.query(
       `UPDATE customers SET mobile_numbers = $2::jsonb, updated_at = now() WHERE id = $1`,
@@ -21430,8 +21749,10 @@ async function saveFollowUpDb(sql, role, recordedByUserId, customerId, purchaseD
       `INSERT INTO follow_up_events (
         id, customer_id, task_id, submission_id, recorded_by, follow_up_by,
         communication_method, contact_date, purchase_date, response, remarks,
-        next_date, status, reason_ids, created_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15)`,
+        next_date, status, reason_ids, created_at,
+        authenticated_account, outcome, customer_requirements, next_time,
+        next_action, priority, previous_status, system_generated
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16,$17,$18,$19,$20,$21,$22,false)`,
       [
         id,
         customerId,
@@ -21447,7 +21768,14 @@ async function saveFollowUpDb(sql, role, recordedByUserId, customerId, purchaseD
         data.nextDate || null,
         data.status,
         JSON.stringify(reasonIds),
-        createdAt
+        createdAt,
+        actorAccount,
+        outcome ?? null,
+        customerRequirements,
+        nextTime,
+        nextAction,
+        priority,
+        previousStatus
       ]
     ),
     sql.query(
@@ -21463,6 +21791,44 @@ async function saveFollowUpDb(sql, role, recordedByUserId, customerId, purchaseD
       [taskId, customerId, data.status, account.activity.last, JSON.stringify(reasonIds), id, data.nextDate || null]
     ),
     sql.query(
+      `INSERT INTO follow_up_audit_log (customer_id, action_type, actor_user_id, actor_account, follow_up_by, details)
+       VALUES ($1, 'follow_up_recorded', $2, $3, $4, $5::jsonb)`,
+      [
+        customerId,
+        recordedByUserId,
+        actorAccount,
+        data.followUpBy,
+        JSON.stringify({
+          eventId: id,
+          method: data.communicationMethod,
+          response: data.response,
+          outcome: outcome ?? null,
+          previousStatus,
+          status: data.status,
+          nextDate: data.nextDate || null,
+          nextTime,
+          nextAction,
+          priority,
+          remarks: data.remarks,
+          customerRequirements
+        })
+      ]
+    ),
+    ...metaChanged ? [sql.query(
+      `INSERT INTO customer_follow_up_meta (
+             customer_id, verification_status, prospect_reason, contact_suspended_until,
+             auto_followup_disabled, updated_by, updated_at
+           ) VALUES ($1,$2,$3,$4,$5,$6,now())
+           ON CONFLICT (customer_id) DO UPDATE SET
+             verification_status = EXCLUDED.verification_status,
+             prospect_reason = COALESCE(EXCLUDED.prospect_reason, customer_follow_up_meta.prospect_reason),
+             contact_suspended_until = EXCLUDED.contact_suspended_until,
+             auto_followup_disabled = EXCLUDED.auto_followup_disabled,
+             updated_by = EXCLUDED.updated_by,
+             updated_at = now()`,
+      [customerId, nextVerification, nextProspectReason, nextSuspendUntil, nextAutoDisabled, recordedByUserId]
+    )] : [],
+    sql.query(
       `INSERT INTO sync_state (id, revision, updated_at) VALUES (1, 2, now())
        ON CONFLICT (id) DO UPDATE SET revision = sync_state.revision + 1, updated_at = now()`
     )
@@ -21476,14 +21842,269 @@ async function saveFollowUpDb(sql, role, recordedByUserId, customerId, purchaseD
     createdAt,
     customerId,
     purchaseDate: account.activity.last,
-    reasonIds
+    reasonIds,
+    authenticatedAccount: actorAccount,
+    outcome,
+    customerRequirements,
+    nextTime: nextTime ?? void 0,
+    nextAction: nextAction ?? void 0,
+    priority: priority ?? void 0,
+    previousStatus,
+    systemGenerated: false
   };
+  const updatedMeta = metaChanged ? {
+    customerId,
+    assignedTo: existingMeta?.assignedTo ?? null,
+    assignedAt: existingMeta?.assignedAt ?? null,
+    assignedBy: existingMeta?.assignedBy ?? null,
+    priorityOverride: existingMeta?.priorityOverride ?? null,
+    verificationStatus: nextVerification,
+    verificationNotes: existingMeta?.verificationNotes ?? "",
+    prospectReason: nextProspectReason,
+    contactSuspendedUntil: nextSuspendUntil,
+    autoFollowupDisabled: nextAutoDisabled,
+    updatedAt: createdAt
+  } : void 0;
   return {
     syncRevision: sync.revision,
     customerId,
     followUps: [...scopedState.followUps, newEvent],
-    customer: updatedMobiles !== null ? { ...customer, mobileNumbers: updatedMobiles } : void 0
+    customer: updatedMobiles !== null ? { ...customer, mobileNumbers: updatedMobiles } : void 0,
+    customerMeta: updatedMeta
   };
+}
+async function saveCustomerContactDb(sql, userId, actorAccount, customerId, mobiles, email3) {
+  const rows = await loadCustomerRows(sql, customerId);
+  const row = rows[0];
+  if (!row) throw new Error("Customer was not found.");
+  const parsedMobiles = mobileNumbersSchema.parse(mobiles);
+  const cleanEmail = email3.trim().slice(0, 180);
+  await sql.transaction([
+    sql.query(
+      `UPDATE customers SET mobile_numbers = $2::jsonb, email = $3, updated_at = now() WHERE id = $1`,
+      [customerId, JSON.stringify(parsedMobiles), cleanEmail]
+    ),
+    sql.query(
+      `INSERT INTO follow_up_audit_log (customer_id, action_type, actor_user_id, actor_account, details)
+       VALUES ($1, 'verification_changed', $2, $3, $4::jsonb)`,
+      [customerId, userId, actorAccount, JSON.stringify({ updatedMobiles: parsedMobiles.length, emailUpdated: Boolean(cleanEmail) })]
+    ),
+    sql.query(
+      `INSERT INTO sync_state (id, revision, updated_at) VALUES (1, 2, now())
+       ON CONFLICT (id) DO UPDATE SET revision = sync_state.revision + 1, updated_at = now()`
+    )
+  ]);
+  const sync = await getSyncState(sql);
+  return {
+    syncRevision: sync.revision,
+    customer: mapCustomer({ ...row, email: cleanEmail, mobile_numbers: parsedMobiles })
+  };
+}
+async function saveFollowUpV2ConfigDb(sql, userId, actorAccount, rawConfig) {
+  const config2 = normalizeV2Config(rawConfig);
+  await sql.transaction([
+    sql.query(
+      `INSERT INTO follow_up_v2_config (
+         id, daily_target, allocation_recurring, allocation_reactivation, allocation_development,
+         repeat_intervals_days, default_repeat_interval_days, working_days, outcome_rules,
+         updated_by, updated_at
+       ) VALUES (1,$1,$2,$3,$4,$5::jsonb,$6,$7::jsonb,$8::jsonb,$9,now())
+       ON CONFLICT (id) DO UPDATE SET
+         daily_target = EXCLUDED.daily_target,
+         allocation_recurring = EXCLUDED.allocation_recurring,
+         allocation_reactivation = EXCLUDED.allocation_reactivation,
+         allocation_development = EXCLUDED.allocation_development,
+         repeat_intervals_days = EXCLUDED.repeat_intervals_days,
+         default_repeat_interval_days = EXCLUDED.default_repeat_interval_days,
+         working_days = EXCLUDED.working_days,
+         outcome_rules = EXCLUDED.outcome_rules,
+         updated_by = EXCLUDED.updated_by,
+         updated_at = now()`,
+      [
+        config2.dailyTarget,
+        config2.allocationRecurring,
+        config2.allocationReactivation,
+        config2.allocationDevelopment,
+        JSON.stringify(config2.repeatIntervalsDays),
+        config2.defaultRepeatIntervalDays,
+        JSON.stringify(config2.workingDays),
+        JSON.stringify(config2.outcomeRules),
+        userId
+      ]
+    ),
+    sql.query(
+      `INSERT INTO follow_up_audit_log (customer_id, action_type, actor_user_id, actor_account, details)
+       VALUES (NULL, 'config_changed', $1, $2, $3::jsonb)`,
+      [userId, actorAccount, JSON.stringify({ dailyTarget: config2.dailyTarget, allocationRecurring: config2.allocationRecurring, allocationReactivation: config2.allocationReactivation, allocationDevelopment: config2.allocationDevelopment })]
+    ),
+    sql.query(
+      `INSERT INTO sync_state (id, revision, updated_at) VALUES (1, 2, now())
+       ON CONFLICT (id) DO UPDATE SET revision = sync_state.revision + 1, updated_at = now()`
+    )
+  ]);
+  const sync = await getSyncState(sql);
+  return { syncRevision: sync.revision, followUpV2Config: { ...config2, updatedAt: (/* @__PURE__ */ new Date()).toISOString() } };
+}
+async function assignCustomersDb(sql, userId, actorAccount, assignments) {
+  const clean = assignments.filter((a) => a.customerId.trim().length > 0).slice(0, 500).map((a) => ({ customerId: a.customerId.trim(), assignedTo: a.assignedTo?.trim().slice(0, 100) || null }));
+  if (!clean.length) throw new Error("Select at least one customer to assign.");
+  const statements = [];
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  for (const item of clean) {
+    const assignedAt = item.assignedTo ? nowIso : null;
+    const assignedBy = item.assignedTo ? userId : null;
+    statements.push(
+      sql.query(
+        `INSERT INTO customer_follow_up_meta (customer_id, assigned_to, assigned_at, assigned_by, updated_by, updated_at)
+         VALUES ($1, $2, $3, $4, $5, now())
+         ON CONFLICT (customer_id) DO UPDATE SET
+           assigned_to = EXCLUDED.assigned_to,
+           assigned_at = EXCLUDED.assigned_at,
+           assigned_by = EXCLUDED.assigned_by,
+           updated_by = EXCLUDED.updated_by,
+           updated_at = now()`,
+        [item.customerId, item.assignedTo, assignedAt, assignedBy, userId]
+      ),
+      sql.query(
+        `INSERT INTO follow_up_audit_log (customer_id, action_type, actor_user_id, actor_account, follow_up_by, details)
+         VALUES ($1, 'assignment_changed', $2, $3, $4, $5::jsonb)`,
+        [item.customerId, userId, actorAccount, item.assignedTo, JSON.stringify({ assignedTo: item.assignedTo })]
+      )
+    );
+  }
+  statements.push(sql.query(
+    `INSERT INTO sync_state (id, revision, updated_at) VALUES (1, 2, now())
+     ON CONFLICT (id) DO UPDATE SET revision = sync_state.revision + 1, updated_at = now()`
+  ));
+  await sql.transaction(statements);
+  const ids = clean.map((c) => c.customerId);
+  const [rows, sync] = await Promise.all([
+    safeQuery(
+      sql,
+      `SELECT customer_id, assigned_to, assigned_at::text AS assigned_at, assigned_by,
+              priority_override, verification_status, verification_notes, prospect_reason,
+              contact_suspended_until::text AS contact_suspended_until, auto_followup_disabled,
+              updated_at::text AS updated_at
+         FROM customer_follow_up_meta WHERE customer_id = ANY($1::text[])`,
+      [ids]
+    ),
+    getSyncState(sql)
+  ]);
+  return { syncRevision: sync.revision, updatedMeta: rows.map(mapMetaRow) };
+}
+async function overrideCustomerPriorityDb(sql, userId, actorAccount, customerId, priorityOverride) {
+  const exists = await sql.query(`SELECT id FROM customers WHERE id = $1`, [customerId]);
+  if (!exists.length) throw new Error("Customer was not found.");
+  await sql.transaction([
+    sql.query(
+      `INSERT INTO customer_follow_up_meta (customer_id, priority_override, updated_by, updated_at)
+       VALUES ($1, $2, $3, now())
+       ON CONFLICT (customer_id) DO UPDATE SET
+         priority_override = EXCLUDED.priority_override,
+         updated_by = EXCLUDED.updated_by,
+         updated_at = now()`,
+      [customerId, priorityOverride, userId]
+    ),
+    sql.query(
+      `INSERT INTO follow_up_audit_log (customer_id, action_type, actor_user_id, actor_account, details)
+       VALUES ($1, 'priority_changed', $2, $3, $4::jsonb)`,
+      [customerId, userId, actorAccount, JSON.stringify({ priorityOverride })]
+    ),
+    sql.query(
+      `INSERT INTO sync_state (id, revision, updated_at) VALUES (1, 2, now())
+       ON CONFLICT (id) DO UPDATE SET revision = sync_state.revision + 1, updated_at = now()`
+    )
+  ]);
+  const [rows, sync] = await Promise.all([
+    safeQuery(
+      sql,
+      `SELECT customer_id, assigned_to, assigned_at::text AS assigned_at, assigned_by,
+              priority_override, verification_status, verification_notes, prospect_reason,
+              contact_suspended_until::text AS contact_suspended_until, auto_followup_disabled,
+              updated_at::text AS updated_at
+         FROM customer_follow_up_meta WHERE customer_id = $1`,
+      [customerId]
+    ),
+    getSyncState(sql)
+  ]);
+  return { syncRevision: sync.revision, customerMeta: rows[0] ? mapMetaRow(rows[0]) : void 0 };
+}
+async function updateCustomerVerificationDb(sql, role, userId, actorAccount, customerId, patch) {
+  const existingRows = await safeQuery(
+    sql,
+    `SELECT customer_id, assigned_to, assigned_at::text AS assigned_at, assigned_by,
+            priority_override, verification_status, verification_notes, prospect_reason,
+            contact_suspended_until::text AS contact_suspended_until, auto_followup_disabled,
+            updated_at::text AS updated_at
+       FROM customer_follow_up_meta WHERE customer_id = $1`,
+    [customerId]
+  );
+  const existing = existingRows[0] ? mapMetaRow(existingRows[0]) : void 0;
+  if (role === "staff" && (existing?.verificationStatus === "do_not_contact" || existing?.verificationStatus === "business_closed") && patch.verificationStatus !== existing.verificationStatus) {
+    throw new Error("Only the Owner can reverse Do Not Contact or Business Closed status.");
+  }
+  const autoDisabled = patch.verificationStatus === "business_closed" || patch.verificationStatus === "do_not_contact";
+  const suspended = patch.clearSuspension && role === "owner" ? null : existing?.contactSuspendedUntil ?? null;
+  await sql.transaction([
+    sql.query(
+      `INSERT INTO customer_follow_up_meta (
+         customer_id, verification_status, verification_notes, prospect_reason,
+         contact_suspended_until, auto_followup_disabled, updated_by, updated_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,now())
+       ON CONFLICT (customer_id) DO UPDATE SET
+         verification_status = EXCLUDED.verification_status,
+         verification_notes = EXCLUDED.verification_notes,
+         prospect_reason = EXCLUDED.prospect_reason,
+         contact_suspended_until = EXCLUDED.contact_suspended_until,
+         auto_followup_disabled = EXCLUDED.auto_followup_disabled,
+         updated_by = EXCLUDED.updated_by,
+         updated_at = now()`,
+      [
+        customerId,
+        patch.verificationStatus,
+        (patch.verificationNotes ?? existing?.verificationNotes ?? "").trim().slice(0, 500),
+        patch.prospectReason !== void 0 ? patch.prospectReason : existing?.prospectReason ?? null,
+        suspended,
+        autoDisabled,
+        userId
+      ]
+    ),
+    sql.query(
+      `INSERT INTO follow_up_audit_log (customer_id, action_type, actor_user_id, actor_account, details)
+       VALUES ($1, 'verification_changed', $2, $3, $4::jsonb)`,
+      [customerId, userId, actorAccount, JSON.stringify(patch)]
+    ),
+    sql.query(
+      `INSERT INTO sync_state (id, revision, updated_at) VALUES (1, 2, now())
+       ON CONFLICT (id) DO UPDATE SET revision = sync_state.revision + 1, updated_at = now()`
+    )
+  ]);
+  const [rows, sync] = await Promise.all([
+    safeQuery(
+      sql,
+      `SELECT customer_id, assigned_to, assigned_at::text AS assigned_at, assigned_by,
+              priority_override, verification_status, verification_notes, prospect_reason,
+              contact_suspended_until::text AS contact_suspended_until, auto_followup_disabled,
+              updated_at::text AS updated_at
+         FROM customer_follow_up_meta WHERE customer_id = $1`,
+      [customerId]
+    ),
+    getSyncState(sql)
+  ]);
+  return { syncRevision: sync.revision, customerMeta: rows[0] ? mapMetaRow(rows[0]) : void 0 };
+}
+async function loadCustomerAuditLogDb(sql, customerId) {
+  const rows = await safeQuery(
+    sql,
+    `SELECT id, customer_id, action_type, actor_user_id, actor_account, follow_up_by, details,
+            created_at::text AS created_at
+       FROM follow_up_audit_log
+      WHERE customer_id = $1
+      ORDER BY created_at DESC, id DESC
+      LIMIT 100`,
+    [customerId]
+  );
+  return { entries: rows.map(mapAuditRow) };
 }
 async function saveProductDb(sql, productId, categoryId, nature) {
   if (!PURCHASING_NATURES.includes(nature)) throw new Error("Choose a valid purchasing nature.");
@@ -21650,6 +22271,27 @@ async function applyWorkbookToNeon(sql, userId, current, plan, importedAt) {
         it.source.billDate || null
       ])
     );
+  }
+  if (newInvoices.length > 0) {
+    const affectedIds = [...new Set(newInvoices.map((inv) => inv.customerId))];
+    const prevInvoiceCustomers = new Set(current.invoices.map((inv) => inv.customerId));
+    for (const cid of affectedIds.slice(0, 500)) {
+      const wasProspect = !prevInvoiceCustomers.has(cid);
+      await safeQuery(
+        sql,
+        `INSERT INTO follow_up_audit_log (customer_id, action_type, actor_user_id, actor_account, details)
+         VALUES ($1, 'import_reassessment', $2, 'system-import', $3::jsonb)`,
+        [
+          cid,
+          userId,
+          JSON.stringify({
+            importId: record2.id,
+            convertedFromProspect: wasProspect,
+            newInvoiceCount: newInvoices.filter((i) => i.customerId === cid).length
+          })
+        ]
+      );
+    }
   }
   await bumpSync(sql);
 }
@@ -23723,7 +24365,8 @@ async function handleNeonApi(request, response, rawPath, options) {
           return;
         }
         case "saveFollowUp": {
-          const [customerId, purchaseDate, form, reasons, mobiles, submission] = args;
+          const [customerId, purchaseDate, form, reasons, mobiles, submission, v2Extra] = args;
+          const extraObj = v2Extra && typeof v2Extra === "object" ? v2Extra : void 0;
           const patch = await saveFollowUpDb(
             sql,
             user.role,
@@ -23733,7 +24376,19 @@ async function handleNeonApi(request, response, rawPath, options) {
             form,
             textList.nullish().parse(reasons) ?? void 0,
             mobileEdit.nullish().parse(mobiles) ?? void 0,
-            identifier.nullish().parse(submission) ?? void 0
+            identifier.nullish().parse(submission) ?? void 0,
+            {
+              actorAccount: user.name || user.email,
+              outcome: extraObj?.outcome ? external_exports.enum(FOLLOW_UP_OUTCOMES).parse(extraObj.outcome) : void 0,
+              customerRequirements: typeof extraObj?.customerRequirements === "string" ? extraObj.customerRequirements : void 0,
+              nextTime: typeof extraObj?.nextTime === "string" ? extraObj.nextTime : void 0,
+              nextAction: typeof extraObj?.nextAction === "string" ? extraObj.nextAction : void 0,
+              priority: extraObj?.priority ? external_exports.enum(PRIORITY_LEVELS).parse(extraObj.priority) : void 0,
+              verificationStatus: extraObj?.verificationStatus ? external_exports.enum(VERIFICATION_STATUSES).parse(extraObj.verificationStatus) : void 0,
+              prospectReason: extraObj?.prospectReason === null ? null : extraObj?.prospectReason ? external_exports.enum(PROSPECT_REASONS).parse(extraObj.prospectReason) : void 0,
+              suspendUntil: extraObj?.suspendUntil === null ? null : typeof extraObj?.suspendUntil === "string" ? extraObj.suspendUntil : void 0,
+              autoFollowupDisabled: typeof extraObj?.autoFollowupDisabled === "boolean" ? extraObj.autoFollowupDisabled : void 0
+            }
           );
           sendJson(request, response, 200, { ok: true, patch });
           return;
@@ -23741,6 +24396,68 @@ async function handleNeonApi(request, response, rawPath, options) {
         case "saveCustomerMobiles": {
           const patch = await saveCustomerMobilesDb(sql, identifier.parse(args[0]), mobileEdit.parse(args[1]));
           sendJson(request, response, 200, { ok: true, patch });
+          return;
+        }
+        case "saveCustomerContact": {
+          const patch = await saveCustomerContactDb(
+            sql,
+            user.id,
+            user.name || user.email,
+            identifier.parse(args[0]),
+            textList.parse(args[1]),
+            external_exports.string().max(180).parse(args[2] ?? "")
+          );
+          sendJson(request, response, 200, { ok: true, patch });
+          return;
+        }
+        case "saveFollowUpV2Config": {
+          if (!requireOwner(user, response, request)) return;
+          const patch = await saveFollowUpV2ConfigDb(sql, user.id, user.name || user.email, args[0]);
+          sendJson(request, response, 200, { ok: true, patch });
+          return;
+        }
+        case "assignCustomers": {
+          if (!requireOwner(user, response, request)) return;
+          const schema = external_exports.array(external_exports.object({
+            customerId: external_exports.string().min(1),
+            assignedTo: external_exports.string().max(100).nullable()
+          })).min(1).max(500);
+          const patch = await assignCustomersDb(sql, user.id, user.name || user.email, schema.parse(args[0]));
+          sendJson(request, response, 200, { ok: true, patch });
+          return;
+        }
+        case "overrideCustomerPriority": {
+          if (!requireOwner(user, response, request)) return;
+          const patch = await overrideCustomerPriorityDb(
+            sql,
+            user.id,
+            user.name || user.email,
+            identifier.parse(args[0]),
+            args[1] === null ? null : external_exports.enum(PRIORITY_LEVELS).parse(args[1])
+          );
+          sendJson(request, response, 200, { ok: true, patch });
+          return;
+        }
+        case "updateCustomerVerification": {
+          const payload = external_exports.object({
+            verificationStatus: external_exports.enum(VERIFICATION_STATUSES),
+            verificationNotes: external_exports.string().max(500).optional(),
+            prospectReason: external_exports.enum(PROSPECT_REASONS).nullable().optional(),
+            clearSuspension: external_exports.boolean().optional()
+          }).parse(args[1]);
+          const patch = await updateCustomerVerificationDb(
+            sql,
+            user.role,
+            user.id,
+            user.name || user.email,
+            identifier.parse(args[0]),
+            payload
+          );
+          sendJson(request, response, 200, { ok: true, patch });
+          return;
+        }
+        case "getCustomerAuditLog": {
+          sendJson(request, response, 200, await loadCustomerAuditLogDb(sql, identifier.parse(args[0])));
           return;
         }
         case "markNotificationsRead": {

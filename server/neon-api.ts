@@ -15,11 +15,13 @@ import {
   type SessionUser, type UserRole,
 } from "./auth"
 import {
-  applyWorkbookToNeon, confirmImportDeletionDb, getSyncState,
-  loadBootstrapState, loadInvoicesChunk, loadItemsChunk, loadWorkspaceState,
-  markNotificationsReadDb, previewImportDeletionDb,
-  saveCustomerMobilesDb, saveFollowUpDb, saveProductDb, saveSettingsDb,
+  applyWorkbookToNeon, assignCustomersDb, confirmImportDeletionDb, getSyncState,
+  loadBootstrapState, loadCustomerAuditLogDb, loadInvoicesChunk, loadItemsChunk, loadWorkspaceState,
+  markNotificationsReadDb, overrideCustomerPriorityDb, previewImportDeletionDb,
+  saveCustomerContactDb, saveCustomerMobilesDb, saveFollowUpDb, saveFollowUpV2ConfigDb,
+  saveProductDb, saveSettingsDb, updateCustomerVerificationDb,
 } from "./neon-db"
+import { FOLLOW_UP_OUTCOMES, PRIORITY_LEVELS, PROSPECT_REASONS, VERIFICATION_STATUSES } from "../src/domain/types"
 import { runOwnerAiChat } from "./ai-rag"
 import { runStaffFollowUpAiChat } from "./staff-ai-rag"
 
@@ -426,7 +428,10 @@ export async function handleNeonApi(
           return
         }
         case "saveFollowUp": {
-          const [customerId, purchaseDate, form, reasons, mobiles, submission] = args
+          const [customerId, purchaseDate, form, reasons, mobiles, submission, v2Extra] = args
+          const extraObj = v2Extra && typeof v2Extra === "object"
+            ? v2Extra as Record<string, unknown>
+            : undefined
           const patch = await saveFollowUpDb(
             sql, user.role, user.id,
             identifier.parse(customerId),
@@ -435,6 +440,22 @@ export async function handleNeonApi(
             textList.nullish().parse(reasons) ?? undefined,
             mobileEdit.nullish().parse(mobiles) ?? undefined,
             identifier.nullish().parse(submission) ?? undefined,
+            {
+              actorAccount: user.name || user.email,
+              outcome: extraObj?.outcome ? z.enum(FOLLOW_UP_OUTCOMES).parse(extraObj.outcome) : undefined,
+              customerRequirements: typeof extraObj?.customerRequirements === "string" ? extraObj.customerRequirements : undefined,
+              nextTime: typeof extraObj?.nextTime === "string" ? extraObj.nextTime : undefined,
+              nextAction: typeof extraObj?.nextAction === "string" ? extraObj.nextAction : undefined,
+              priority: extraObj?.priority ? z.enum(PRIORITY_LEVELS).parse(extraObj.priority) : undefined,
+              verificationStatus: extraObj?.verificationStatus ? z.enum(VERIFICATION_STATUSES).parse(extraObj.verificationStatus) : undefined,
+              prospectReason: extraObj?.prospectReason === null
+                ? null
+                : extraObj?.prospectReason ? z.enum(PROSPECT_REASONS).parse(extraObj.prospectReason) : undefined,
+              suspendUntil: extraObj?.suspendUntil === null
+                ? null
+                : typeof extraObj?.suspendUntil === "string" ? extraObj.suspendUntil : undefined,
+              autoFollowupDisabled: typeof extraObj?.autoFollowupDisabled === "boolean" ? extraObj.autoFollowupDisabled : undefined,
+            },
           )
           sendJson(request, response, 200, { ok: true, patch })
           return
@@ -442,6 +463,61 @@ export async function handleNeonApi(
         case "saveCustomerMobiles": {
           const patch = await saveCustomerMobilesDb(sql, identifier.parse(args[0]), mobileEdit.parse(args[1]))
           sendJson(request, response, 200, { ok: true, patch })
+          return
+        }
+        case "saveCustomerContact": {
+          const patch = await saveCustomerContactDb(
+            sql, user.id, user.name || user.email,
+            identifier.parse(args[0]),
+            textList.parse(args[1]),
+            z.string().max(180).parse(args[2] ?? ""),
+          )
+          sendJson(request, response, 200, { ok: true, patch })
+          return
+        }
+        case "saveFollowUpV2Config": {
+          if (!requireOwner(user, response, request)) return
+          const patch = await saveFollowUpV2ConfigDb(sql, user.id, user.name || user.email, args[0] as Record<string, unknown>)
+          sendJson(request, response, 200, { ok: true, patch })
+          return
+        }
+        case "assignCustomers": {
+          if (!requireOwner(user, response, request)) return
+          const schema = z.array(z.object({
+            customerId: z.string().min(1),
+            assignedTo: z.string().max(100).nullable(),
+          })).min(1).max(500)
+          const patch = await assignCustomersDb(sql, user.id, user.name || user.email, schema.parse(args[0]))
+          sendJson(request, response, 200, { ok: true, patch })
+          return
+        }
+        case "overrideCustomerPriority": {
+          if (!requireOwner(user, response, request)) return
+          const patch = await overrideCustomerPriorityDb(
+            sql, user.id, user.name || user.email,
+            identifier.parse(args[0]),
+            args[1] === null ? null : z.enum(PRIORITY_LEVELS).parse(args[1]),
+          )
+          sendJson(request, response, 200, { ok: true, patch })
+          return
+        }
+        case "updateCustomerVerification": {
+          const payload = z.object({
+            verificationStatus: z.enum(VERIFICATION_STATUSES),
+            verificationNotes: z.string().max(500).optional(),
+            prospectReason: z.enum(PROSPECT_REASONS).nullable().optional(),
+            clearSuspension: z.boolean().optional(),
+          }).parse(args[1])
+          const patch = await updateCustomerVerificationDb(
+            sql, user.role, user.id, user.name || user.email,
+            identifier.parse(args[0]),
+            payload,
+          )
+          sendJson(request, response, 200, { ok: true, patch })
+          return
+        }
+        case "getCustomerAuditLog": {
+          sendJson(request, response, 200, await loadCustomerAuditLogDb(sql, identifier.parse(args[0])))
           return
         }
         case "markNotificationsRead": {

@@ -2,11 +2,15 @@ import { createHash, randomUUID } from "node:crypto"
 import type { NeonQueryFunction } from "@neondatabase/serverless"
 import { businessToday } from "../src/domain/dates"
 import { followUpSchema, mobileNumbersSchema } from "../src/domain/follow-ups/follow-ups"
+import {
+  DEFAULT_V2_CONFIG, mapOutcomeToLegacyResponse, normalizeV2Config,
+} from "../src/domain/follow-ups/v2"
 import { PURCHASING_NATURES, unclassifiedCategory } from "../src/domain/products/types"
 import type { InvoiceItem, Product, ProductCategory, PurchasingNature, ReportType, TransactionReportType } from "../src/domain/products/types"
 import type {
-  CommunicationMethod, Customer, DemoState, FollowUpEvent, FollowUpInput,
-  ImportDeletion, ImportRecord, Invoice, Settings,
+  CommunicationMethod, Customer, CustomerFollowUpMeta, DemoState, FollowUpAuditEntry,
+  FollowUpEvent, FollowUpInput, FollowUpOutcome, FollowUpV2Config,
+  ImportDeletion, ImportRecord, Invoice, PriorityLevel, ProspectReason, Settings, VerificationStatus,
 } from "../src/domain/types"
 import { applyImportDeletion, planImportDeletion } from "../src/services/import-deletion"
 import { applyWorkbook, planWorkbook } from "../src/services/workbook-import"
@@ -27,11 +31,12 @@ const defaultSettings: Settings = {
 const MAX_INVOICE_CHUNK = 10_000
 const MAX_ITEM_CHUNK = 15_000
 
-function mapCustomer(row: { id: string; name: string; city: string; mobile_numbers: string[] | null }): Customer {
+function mapCustomer(row: { id: string; name: string; city: string; email?: string | null; mobile_numbers: string[] | null }): Customer {
   return {
     id: row.id,
     name: row.name,
     city: row.city ?? "",
+    email: row.email ?? "",
     mobileNumbers: Array.isArray(row.mobile_numbers) ? row.mobile_numbers : [],
   }
 }
@@ -40,7 +45,11 @@ function mapFollowUp(row: {
   id: string; customer_id: string; task_id: string | null; follow_up_by: string | null;
   communication_method: CommunicationMethod | null; contact_date: string; purchase_date: string | null;
   response: FollowUpEvent["response"]; remarks: string; next_date: string | null;
-  status: FollowUpEvent["status"]; reason_ids: string[] | null; created_at: string | null
+  status: FollowUpEvent["status"]; reason_ids: string[] | null; created_at: string | null;
+  authenticated_account?: string | null; outcome?: FollowUpOutcome | null;
+  customer_requirements?: string | null; next_time?: string | null; next_action?: string | null;
+  priority?: PriorityLevel | null; previous_status?: FollowUpEvent["status"] | null;
+  system_generated?: boolean | null;
 }): FollowUpEvent {
   return {
     id: row.id,
@@ -56,6 +65,134 @@ function mapFollowUp(row: {
     status: row.status,
     reasonIds: Array.isArray(row.reason_ids) ? row.reason_ids : [],
     createdAt: row.created_at ?? undefined,
+    authenticatedAccount: row.authenticated_account ?? undefined,
+    outcome: row.outcome ?? undefined,
+    customerRequirements: row.customer_requirements ?? undefined,
+    nextTime: row.next_time ?? undefined,
+    nextAction: row.next_action ?? undefined,
+    priority: row.priority ?? undefined,
+    previousStatus: row.previous_status ?? undefined,
+    systemGenerated: Boolean(row.system_generated),
+  }
+}
+
+function mapMetaRow(row: {
+  customer_id: string; assigned_to: string | null; assigned_at: string | null; assigned_by: string | null;
+  priority_override: PriorityLevel | null; verification_status: VerificationStatus;
+  verification_notes: string | null; prospect_reason: ProspectReason | null;
+  contact_suspended_until: string | null; auto_followup_disabled: boolean; updated_at: string | null;
+}): CustomerFollowUpMeta {
+  return {
+    customerId: row.customer_id,
+    assignedTo: row.assigned_to ?? null,
+    assignedAt: row.assigned_at ?? null,
+    assignedBy: row.assigned_by ?? null,
+    priorityOverride: row.priority_override ?? null,
+    verificationStatus: row.verification_status ?? "unverified",
+    verificationNotes: row.verification_notes ?? "",
+    prospectReason: row.prospect_reason ?? null,
+    contactSuspendedUntil: row.contact_suspended_until ?? null,
+    autoFollowupDisabled: Boolean(row.auto_followup_disabled),
+    updatedAt: row.updated_at ?? null,
+  }
+}
+
+function mapConfigRow(row: {
+  daily_target: number; allocation_recurring: number; allocation_reactivation: number;
+  allocation_development: number; repeat_intervals_days: number[]; default_repeat_interval_days: number;
+  working_days: number[]; outcome_rules: FollowUpV2Config["outcomeRules"]; updated_at: string | null;
+} | undefined): FollowUpV2Config {
+  if (!row) return DEFAULT_V2_CONFIG
+  return normalizeV2Config({
+    dailyTarget: Number(row.daily_target),
+    allocationRecurring: Number(row.allocation_recurring),
+    allocationReactivation: Number(row.allocation_reactivation),
+    allocationDevelopment: Number(row.allocation_development),
+    repeatIntervalsDays: row.repeat_intervals_days,
+    defaultRepeatIntervalDays: Number(row.default_repeat_interval_days),
+    workingDays: row.working_days,
+    outcomeRules: row.outcome_rules,
+    updatedAt: row.updated_at ?? null,
+  })
+}
+
+function mapAuditRow(row: {
+  id: number | string; customer_id: string | null; action_type: FollowUpAuditEntry["actionType"];
+  actor_user_id: string | null; actor_account: string; follow_up_by: string | null;
+  details: Record<string, unknown> | null; created_at: string;
+}): FollowUpAuditEntry {
+  return {
+    id: row.id,
+    customerId: row.customer_id ?? null,
+    actionType: row.action_type,
+    actorUserId: row.actor_user_id ?? null,
+    actorAccount: row.actor_account ?? "",
+    followUpBy: row.follow_up_by ?? null,
+    details: row.details ?? {},
+    createdAt: row.created_at,
+  }
+}
+
+async function safeQuery<T = Record<string, unknown>>(sql: Sql, text: string, params?: unknown[]): Promise<T[]> {
+  try {
+    return (await sql.query(text, params)) as T[]
+  } catch (err) {
+    const code = (err as { code?: string })?.code
+    // Gracefully tolerate running before optional V2 migration on legacy branches.
+    if (code === "42P01" || code === "42703") return []
+    throw err
+  }
+}
+
+const FOLLOW_UP_SELECT = `
+  SELECT id, customer_id, task_id, follow_up_by, communication_method,
+         contact_date::text AS contact_date, purchase_date::text AS purchase_date,
+         response, remarks, next_date::text AS next_date, status, reason_ids,
+         created_at::text AS created_at,
+         authenticated_account, outcome, customer_requirements, next_time,
+         next_action, priority, previous_status, system_generated
+    FROM follow_up_events
+`
+
+const FOLLOW_UP_SELECT_LEGACY = `
+  SELECT id, customer_id, task_id, follow_up_by, communication_method,
+         contact_date::text AS contact_date, purchase_date::text AS purchase_date,
+         response, remarks, next_date::text AS next_date, status, reason_ids,
+         created_at::text AS created_at
+    FROM follow_up_events
+`
+
+async function loadFollowUpEvents(sql: Sql, customerId?: string) {
+  try {
+    const text = customerId
+      ? `${FOLLOW_UP_SELECT} WHERE customer_id = $1 ORDER BY created_at ASC, id ASC`
+      : `${FOLLOW_UP_SELECT} ORDER BY created_at ASC, id ASC`
+    return (await sql.query(text, customerId ? [customerId] : undefined)) as Parameters<typeof mapFollowUp>[0][]
+  } catch (err) {
+    if ((err as { code?: string })?.code === "42703") {
+      const text = customerId
+        ? `${FOLLOW_UP_SELECT_LEGACY} WHERE customer_id = $1 ORDER BY created_at ASC, id ASC`
+        : `${FOLLOW_UP_SELECT_LEGACY} ORDER BY created_at ASC, id ASC`
+      return (await sql.query(text, customerId ? [customerId] : undefined)) as Parameters<typeof mapFollowUp>[0][]
+    }
+    throw err
+  }
+}
+
+async function loadCustomerRows(sql: Sql, customerId?: string) {
+  try {
+    const text = customerId
+      ? `SELECT id, name, city, email, mobile_numbers FROM customers WHERE id = $1`
+      : `SELECT id, name, city, email, mobile_numbers FROM customers ORDER BY name`
+    return (await sql.query(text, customerId ? [customerId] : undefined)) as Array<{ id: string; name: string; city: string; email?: string | null; mobile_numbers: string[] | null }>
+  } catch (err) {
+    if ((err as { code?: string })?.code === "42703") {
+      const text = customerId
+        ? `SELECT id, name, city, mobile_numbers FROM customers WHERE id = $1`
+        : `SELECT id, name, city, mobile_numbers FROM customers ORDER BY name`
+      return (await sql.query(text, customerId ? [customerId] : undefined)) as Array<{ id: string; name: string; city: string; email?: string | null; mobile_numbers: string[] | null }>
+    }
+    throw err
   }
 }
 
@@ -121,19 +258,12 @@ export async function loadBootstrapState(sql: Sql, role: UserRole) {
   const [
     customerRows, categoryRows, productRows, followUpRows,
     coverageRows, settingsRows, readRows, syncState,
-    countsRow, importRows, deletedRows,
+    countsRow, importRows, deletedRows, metaRows, configRows,
   ] = await Promise.all([
-    sql.query(`SELECT id, name, city, mobile_numbers FROM customers ORDER BY name`),
+    loadCustomerRows(sql),
     sql.query(`SELECT id, name FROM product_categories ORDER BY name`),
     sql.query(`SELECT id, name, normalized_name, category_id, nature, unit, active FROM products ORDER BY name`),
-    sql.query(
-      `SELECT id, customer_id, task_id, follow_up_by, communication_method,
-              contact_date::text AS contact_date, purchase_date::text AS purchase_date,
-              response, remarks, next_date::text AS next_date, status, reason_ids,
-              created_at::text AS created_at
-         FROM follow_up_events
-        ORDER BY created_at ASC, id ASC`,
-    ),
+    loadFollowUpEvents(sql),
     sql.query(`SELECT report_type, coverage_start::text AS coverage_start, covered_through::text AS covered_through FROM report_coverage`),
     sql.query(`SELECT company_name, financial_year, amount_type, date_format, theme FROM workspace_settings WHERE id = 1`),
     sql.query(`SELECT notification_id FROM read_notifications`),
@@ -143,6 +273,8 @@ export async function loadBootstrapState(sql: Sql, role: UserRole) {
         (SELECT count(*)::int FROM invoices) AS invoice_count,
         (SELECT count(*)::int FROM invoice_items) AS item_count`,
     ),
+    // Both Owner and Staff receive non-financial import metadata so Data Coverage
+    // displays the accurate latest successful import date on both accounts.
     isOwner
       ? sql.query(
           `SELECT id, report_type, source_label, imported_at::text AS imported_at,
@@ -153,7 +285,15 @@ export async function loadBootstrapState(sql: Sql, role: UserRole) {
              FROM import_runs
             ORDER BY imported_at DESC`,
         )
-      : Promise.resolve([]),
+      : sql.query(
+          `SELECT id, report_type, source_label, imported_at::text AS imported_at,
+                  added_count, duplicate_count, rejected_count,
+                  coverage_through::text AS coverage_through,
+                  reported_from::text AS reported_from, reported_to::text AS reported_to,
+                  latest_transaction::text AS latest_transaction
+             FROM import_runs
+            ORDER BY imported_at DESC`,
+        ),
     isOwner
       ? sql.query(
           `SELECT record_snapshot, deleted_at::text AS deleted_at, removed_count, shared_count, dependent_count, backup_label
@@ -161,6 +301,21 @@ export async function loadBootstrapState(sql: Sql, role: UserRole) {
             ORDER BY deleted_at DESC`,
         )
       : Promise.resolve([]),
+    safeQuery<Parameters<typeof mapMetaRow>[0]>(
+      sql,
+      `SELECT customer_id, assigned_to, assigned_at::text AS assigned_at, assigned_by,
+              priority_override, verification_status, verification_notes, prospect_reason,
+              contact_suspended_until::text AS contact_suspended_until, auto_followup_disabled,
+              updated_at::text AS updated_at
+         FROM customer_follow_up_meta`,
+    ),
+    safeQuery<NonNullable<Parameters<typeof mapConfigRow>[0]>>(
+      sql,
+      `SELECT daily_target, allocation_recurring, allocation_reactivation, allocation_development,
+              repeat_intervals_days, default_repeat_interval_days, working_days, outcome_rules,
+              updated_at::text AS updated_at
+         FROM follow_up_v2_config WHERE id = 1`,
+    ),
   ])
 
   const coverage: Record<TransactionReportType, string> = { invoice: "", items: "" }
@@ -184,34 +339,38 @@ export async function loadBootstrapState(sql: Sql, role: UserRole) {
 
   const counts = countsRow[0] as { invoice_count: number; item_count: number } | undefined
 
-  const imports: ImportRecord[] = isOwner
-    ? (importRows as Array<{
-        id: string; report_type: ReportType; source_label: string; imported_at: string;
-        added_count: number; duplicate_count: number; rejected_count: number;
-        total_count: number | null; unmatched_count: number | null; review_count: number | null;
-        replacements_count: number | null; coverage_through: string | null;
-        reported_from: string | null; reported_to: string | null; latest_transaction: string | null;
-        duplicate_refs: string[] | null; workbook_summary: ImportRecord["workbook"] | null
-      }>).map(row => ({
-        id: row.id,
-        reportType: row.report_type,
-        fileName: row.source_label,
-        importedAt: row.imported_at,
-        added: Number(row.added_count),
-        duplicates: Number(row.duplicate_count),
-        rejected: Number(row.rejected_count),
-        total: row.total_count ?? undefined,
-        unmatched: row.unmatched_count ?? undefined,
-        review: row.review_count ?? undefined,
-        replacements: row.replacements_count ?? undefined,
-        coverageThrough: row.coverage_through ?? undefined,
-        reportedFrom: row.reported_from ?? undefined,
-        reportedTo: row.reported_to ?? undefined,
-        latestTransaction: row.latest_transaction ?? undefined,
-        duplicateRefs: row.duplicate_refs ?? undefined,
-        workbook: row.workbook_summary ?? undefined,
-      }))
-    : []
+  const imports: ImportRecord[] = (importRows as Array<{
+    id: string; report_type: ReportType; source_label: string; imported_at: string;
+    added_count: number; duplicate_count: number; rejected_count: number;
+    total_count?: number | null; unmatched_count?: number | null; review_count?: number | null;
+    replacements_count?: number | null; coverage_through: string | null;
+    reported_from: string | null; reported_to: string | null; latest_transaction: string | null;
+    duplicate_refs?: string[] | null; workbook_summary?: ImportRecord["workbook"] | null
+  }>).map(row => ({
+    id: row.id,
+    reportType: row.report_type,
+    fileName: row.source_label,
+    importedAt: row.imported_at,
+    added: Number(row.added_count),
+    duplicates: Number(row.duplicate_count),
+    rejected: Number(row.rejected_count),
+    total: isOwner ? (row.total_count ?? undefined) : undefined,
+    unmatched: isOwner ? (row.unmatched_count ?? undefined) : undefined,
+    review: isOwner ? (row.review_count ?? undefined) : undefined,
+    replacements: isOwner ? (row.replacements_count ?? undefined) : undefined,
+    coverageThrough: row.coverage_through ?? undefined,
+    reportedFrom: row.reported_from ?? undefined,
+    reportedTo: row.reported_to ?? undefined,
+    latestTransaction: row.latest_transaction ?? undefined,
+    duplicateRefs: isOwner ? (row.duplicate_refs ?? undefined) : undefined,
+    workbook: isOwner ? (row.workbook_summary ?? undefined) : undefined,
+  }))
+
+  const customerMeta: Record<string, CustomerFollowUpMeta> = {}
+  for (const row of metaRows) {
+    customerMeta[row.customer_id] = mapMetaRow(row)
+  }
+  const followUpV2Config = mapConfigRow(configRows[0])
 
   const deletedImports: ImportDeletion[] = isOwner
     ? (deletedRows as Array<{
@@ -246,6 +405,8 @@ export async function loadBootstrapState(sql: Sql, role: UserRole) {
     readNotifications: (readRows as Array<{ notification_id: string }>).map(row => row.notification_id),
     settings,
     coverage,
+    customerMeta,
+    followUpV2Config,
     syncRevision: syncState.revision,
     invoiceCount: Number(counts?.invoice_count ?? 0),
     itemCount: Number(counts?.item_count ?? 0),
@@ -344,18 +505,13 @@ export async function loadWorkspaceState(sql: Sql, role: UserRole): Promise<Demo
     itemRows,
     importRows,
     deletedRows,
+    metaRows,
+    configRows,
   ] = await Promise.all([
-    sql.query(`SELECT id, name, city, mobile_numbers FROM customers ORDER BY name`),
+    loadCustomerRows(sql),
     sql.query(`SELECT id, name FROM product_categories ORDER BY name`),
     sql.query(`SELECT id, name, normalized_name, category_id, nature, unit, active FROM products ORDER BY name`),
-    sql.query(
-      `SELECT id, customer_id, task_id, follow_up_by, communication_method,
-              contact_date::text AS contact_date, purchase_date::text AS purchase_date,
-              response, remarks, next_date::text AS next_date, status, reason_ids,
-              created_at::text AS created_at
-         FROM follow_up_events
-        ORDER BY created_at ASC, id ASC`,
-    ),
+    loadFollowUpEvents(sql),
     sql.query(`SELECT report_type, coverage_start::text AS coverage_start, covered_through::text AS covered_through FROM report_coverage`),
     sql.query(`SELECT company_name, financial_year, amount_type, date_format, theme FROM workspace_settings WHERE id = 1`),
     sql.query(`SELECT notification_id FROM read_notifications`),
@@ -413,14 +569,24 @@ export async function loadWorkspaceState(sql: Sql, role: UserRole): Promise<Demo
             ORDER BY deleted_at DESC`,
         )
       : Promise.resolve([]),
+    safeQuery<Parameters<typeof mapMetaRow>[0]>(
+      sql,
+      `SELECT customer_id, assigned_to, assigned_at::text AS assigned_at, assigned_by,
+              priority_override, verification_status, verification_notes, prospect_reason,
+              contact_suspended_until::text AS contact_suspended_until, auto_followup_disabled,
+              updated_at::text AS updated_at
+         FROM customer_follow_up_meta`,
+    ),
+    safeQuery<NonNullable<Parameters<typeof mapConfigRow>[0]>>(
+      sql,
+      `SELECT daily_target, allocation_recurring, allocation_reactivation, allocation_development,
+              repeat_intervals_days, default_repeat_interval_days, working_days, outcome_rules,
+              updated_at::text AS updated_at
+         FROM follow_up_v2_config WHERE id = 1`,
+    ),
   ])
 
-  const customers: Customer[] = (customerRows as Array<{ id: string; name: string; city: string; mobile_numbers: string[] | null }>).map(row => ({
-    id: row.id,
-    name: row.name,
-    city: row.city ?? "",
-    mobileNumbers: Array.isArray(row.mobile_numbers) ? row.mobile_numbers : [],
-  }))
+  const customers: Customer[] = (customerRows as Array<{ id: string; name: string; city: string; email?: string | null; mobile_numbers: string[] | null }>).map(mapCustomer)
 
   const categories: ProductCategory[] = (categoryRows as Array<{ id: string; name: string }>).map(row => ({
     id: row.id,
@@ -440,26 +606,7 @@ export async function loadWorkspaceState(sql: Sql, role: UserRole): Promise<Demo
     active: row.active,
   }))
 
-  const followUps: FollowUpEvent[] = (followUpRows as Array<{
-    id: string; customer_id: string; task_id: string | null; follow_up_by: string | null;
-    communication_method: CommunicationMethod | null; contact_date: string; purchase_date: string | null;
-    response: FollowUpEvent["response"]; remarks: string; next_date: string | null;
-    status: FollowUpEvent["status"]; reason_ids: string[] | null; created_at: string | null
-  }>).map(row => ({
-    id: row.id,
-    customerId: row.customer_id,
-    taskId: row.task_id ?? undefined,
-    followUpBy: row.follow_up_by ?? undefined,
-    communicationMethod: row.communication_method ?? undefined,
-    contactDate: row.contact_date,
-    purchaseDate: row.purchase_date ?? null,
-    response: row.response,
-    remarks: row.remarks ?? "",
-    nextDate: row.next_date ?? "",
-    status: row.status,
-    reasonIds: Array.isArray(row.reason_ids) ? row.reason_ids : [],
-    createdAt: row.created_at ?? undefined,
-  }))
+  const followUps: FollowUpEvent[] = (followUpRows as Parameters<typeof mapFollowUp>[0][]).map(mapFollowUp)
 
   const coverage: Record<TransactionReportType, string> = { invoice: "", items: "" }
   const coverageStart: Partial<Record<TransactionReportType, string>> = {}
@@ -570,34 +717,38 @@ export async function loadWorkspaceState(sql: Sql, role: UserRole): Promise<Demo
         },
       }))
 
-  const imports: ImportRecord[] = isOwner
-    ? (importRows as Array<{
-        id: string; report_type: ReportType; source_label: string; imported_at: string;
-        added_count: number; duplicate_count: number; rejected_count: number;
-        total_count: number | null; unmatched_count: number | null; review_count: number | null;
-        replacements_count: number | null; coverage_through: string | null;
-        reported_from: string | null; reported_to: string | null; latest_transaction: string | null;
-        duplicate_refs: string[] | null; workbook_summary: ImportRecord["workbook"] | null
-      }>).map(row => ({
-        id: row.id,
-        reportType: row.report_type,
-        fileName: row.source_label,
-        importedAt: row.imported_at,
-        added: Number(row.added_count),
-        duplicates: Number(row.duplicate_count),
-        rejected: Number(row.rejected_count),
-        total: row.total_count ?? undefined,
-        unmatched: row.unmatched_count ?? undefined,
-        review: row.review_count ?? undefined,
-        replacements: row.replacements_count ?? undefined,
-        coverageThrough: row.coverage_through ?? undefined,
-        reportedFrom: row.reported_from ?? undefined,
-        reportedTo: row.reported_to ?? undefined,
-        latestTransaction: row.latest_transaction ?? undefined,
-        duplicateRefs: row.duplicate_refs ?? undefined,
-        workbook: row.workbook_summary ?? undefined,
-      }))
-    : []
+  const imports: ImportRecord[] = (importRows as Array<{
+    id: string; report_type: ReportType; source_label: string; imported_at: string;
+    added_count: number; duplicate_count: number; rejected_count: number;
+    total_count?: number | null; unmatched_count?: number | null; review_count?: number | null;
+    replacements_count?: number | null; coverage_through: string | null;
+    reported_from: string | null; reported_to: string | null; latest_transaction: string | null;
+    duplicate_refs?: string[] | null; workbook_summary?: ImportRecord["workbook"] | null
+  }>).map(row => ({
+    id: row.id,
+    reportType: row.report_type,
+    fileName: row.source_label,
+    importedAt: row.imported_at,
+    added: Number(row.added_count),
+    duplicates: Number(row.duplicate_count),
+    rejected: Number(row.rejected_count),
+    total: isOwner ? (row.total_count ?? undefined) : undefined,
+    unmatched: isOwner ? (row.unmatched_count ?? undefined) : undefined,
+    review: isOwner ? (row.review_count ?? undefined) : undefined,
+    replacements: isOwner ? (row.replacements_count ?? undefined) : undefined,
+    coverageThrough: row.coverage_through ?? undefined,
+    reportedFrom: row.reported_from ?? undefined,
+    reportedTo: row.reported_to ?? undefined,
+    latestTransaction: row.latest_transaction ?? undefined,
+    duplicateRefs: isOwner ? (row.duplicate_refs ?? undefined) : undefined,
+    workbook: isOwner ? (row.workbook_summary ?? undefined) : undefined,
+  }))
+
+  const customerMeta: Record<string, CustomerFollowUpMeta> = {}
+  for (const row of metaRows) {
+    customerMeta[row.customer_id] = mapMetaRow(row)
+  }
+  const followUpV2Config = mapConfigRow(configRows[0])
 
   const deletedImports: ImportDeletion[] = isOwner
     ? (deletedRows as Array<{
@@ -628,6 +779,8 @@ export async function loadWorkspaceState(sql: Sql, role: UserRole): Promise<Demo
     products,
     categories,
     coverage,
+    customerMeta,
+    followUpV2Config,
     syncRevision: syncState.revision,
   }
 }
@@ -650,6 +803,19 @@ export async function saveCustomerMobilesDb(sql: Sql, customerId: string, edit: 
   return { syncRevision: sync.revision, customer: mapCustomer({ ...row, mobile_numbers: mobiles }) }
 }
 
+export interface FollowUpV2Extra {
+  actorAccount?: string
+  outcome?: FollowUpOutcome
+  customerRequirements?: string
+  nextTime?: string
+  nextAction?: string
+  priority?: PriorityLevel
+  verificationStatus?: VerificationStatus
+  prospectReason?: ProspectReason | null
+  suspendUntil?: string | null
+  autoFollowupDisabled?: boolean
+}
+
 export async function saveFollowUpDb(
   sql: Sql,
   role: UserRole,
@@ -660,6 +826,7 @@ export async function saveFollowUpDb(
   expectedReasonIds?: string[],
   mobileEdit?: MobileEdit,
   submissionId?: string,
+  v2Extra?: FollowUpV2Extra,
 ) {
   const id = "follow-up-" + (submissionId ?? randomUUID())
   if (submissionId) {
@@ -668,38 +835,34 @@ export async function saveFollowUpDb(
     if (found) {
       if (found.customer_id === customerId) {
         const [evRows, sync] = await Promise.all([
-          sql.query(
-            `SELECT id, customer_id, task_id, follow_up_by, communication_method,
-                    contact_date::text AS contact_date, purchase_date::text AS purchase_date,
-                    response, remarks, next_date::text AS next_date, status, reason_ids,
-                    created_at::text AS created_at
-               FROM follow_up_events WHERE customer_id = $1 ORDER BY created_at ASC, id ASC`,
-            [customerId],
-          ),
+          loadFollowUpEvents(sql, customerId),
           getSyncState(sql),
         ])
-        return { syncRevision: sync.revision, customerId, followUps: (evRows as Parameters<typeof mapFollowUp>[0][]).map(mapFollowUp) }
+        return { syncRevision: sync.revision, customerId, followUps: evRows.map(mapFollowUp) }
       }
       throw new Error("This follow-up submission ID is already in use.")
     }
   }
   const today = businessToday()
-  const data = followUpSchema(today).parse(input)
+  const outcome: FollowUpOutcome | undefined = v2Extra?.outcome ?? input.outcome
+  const normalizedInput: FollowUpInput = {
+    ...input,
+    response: outcome ? mapOutcomeToLegacyResponse(outcome) : input.response,
+  }
+  const data = followUpSchema(today).parse(normalizedInput)
+  const customerRequirements = (v2Extra?.customerRequirements ?? input.customerRequirements ?? "").trim().slice(0, 1000)
+  const nextTime = (v2Extra?.nextTime ?? input.nextTime ?? "").trim().slice(0, 10) || null
+  const nextAction = (v2Extra?.nextAction ?? input.nextAction ?? "").trim().slice(0, 160) || null
+  const priority = (v2Extra?.priority ?? input.priority ?? null)
+  const actorAccount = (v2Extra?.actorAccount ?? role).trim().slice(0, 100)
 
   // Fast single-customer load (avoids loading all 114k+ rows on Vercel for every follow-up save).
   const isOwner = role === "owner"
-  const [customerRows, categoryRows, productRows, eventRows, coverageRows, settingsRows, invoiceRows, itemRows] = await Promise.all([
-    sql.query(`SELECT id, name, city, mobile_numbers FROM customers WHERE id = $1`, [customerId]),
+  const [customerRows, categoryRows, productRows, eventRows, coverageRows, settingsRows, invoiceRows, itemRows, metaRows] = await Promise.all([
+    loadCustomerRows(sql, customerId),
     sql.query(`SELECT id, name FROM product_categories`),
     sql.query(`SELECT id, name, normalized_name, category_id, nature, unit, active FROM products`),
-    sql.query(
-      `SELECT id, customer_id, task_id, follow_up_by, communication_method,
-              contact_date::text AS contact_date, purchase_date::text AS purchase_date,
-              response, remarks, next_date::text AS next_date, status, reason_ids,
-              created_at::text AS created_at
-         FROM follow_up_events WHERE customer_id = $1 ORDER BY created_at ASC, id ASC`,
-      [customerId],
-    ),
+    loadFollowUpEvents(sql, customerId),
     sql.query(`SELECT report_type, coverage_start::text AS coverage_start, covered_through::text AS covered_through FROM report_coverage`),
     sql.query(`SELECT company_name, financial_year, amount_type, date_format, theme FROM workspace_settings WHERE id = 1`),
     sql.query(
@@ -716,11 +879,21 @@ export async function saveFollowUpDb(
         WHERE i.customer_id = $1`,
       [customerId],
     ),
+    safeQuery<Parameters<typeof mapMetaRow>[0]>(
+      sql,
+      `SELECT customer_id, assigned_to, assigned_at::text AS assigned_at, assigned_by,
+              priority_override, verification_status, verification_notes, prospect_reason,
+              contact_suspended_until::text AS contact_suspended_until, auto_followup_disabled,
+              updated_at::text AS updated_at
+         FROM customer_follow_up_meta WHERE customer_id = $1`,
+      [customerId],
+    ),
   ])
 
-  const custRow = customerRows[0] as { id: string; name: string; city: string; mobile_numbers: string[] | null } | undefined
+  const custRow = customerRows[0]
   if (!custRow) throw new Error("Customer was not found.")
   const customer = mapCustomer(custRow)
+  const existingMeta = metaRows[0] ? mapMetaRow(metaRows[0]) : undefined
   const coverage: Record<TransactionReportType, string> = { invoice: "", items: "" }
   const coverageStart: Partial<Record<TransactionReportType, string>> = {}
   for (const row of coverageRows as Array<{ report_type: TransactionReportType; coverage_start: string | null; covered_through: string | null }>) {
@@ -745,7 +918,7 @@ export async function saveFollowUpDb(
       id: row.id, name: row.name, normalizedName: row.normalized_name, categoryId: row.category_id,
       nature: row.nature, unit: row.unit, active: row.active,
     })),
-    followUps: (eventRows as Parameters<typeof mapFollowUp>[0][]).map(mapFollowUp),
+    followUps: eventRows.map(mapFollowUp),
     invoices: (invoiceRows as Record<string, unknown>[]).map(row => mapInvoice(row, false)),
     invoiceItems: (itemRows as Record<string, unknown>[]).map(row => mapItem(row, false)),
     imports: [],
@@ -763,7 +936,8 @@ export async function saveFollowUpDb(
     throw new Error("This customer has a newer purchase. Close and reopen the follow-up to refresh it.")
   }
   const reasonIds = account.followUp.reasons.map(reason => reason.id)
-  if (expectedReasonIds && expectedReasonIds.slice().sort().join(",") !== account.followUp.allReasons.map(reason => reason.id).sort().join(",")) {
+  if (expectedReasonIds && expectedReasonIds.length > 0 && account.followUp.allReasons.length > 0 &&
+      expectedReasonIds.slice().sort().join(",") !== account.followUp.allReasons.map(reason => reason.id).sort().join(",")) {
     throw new Error("This customer’s purchase recommendations changed. Close and reopen the follow-up to refresh it.")
   }
 
@@ -776,10 +950,45 @@ export async function saveFollowUpDb(
     updatedMobiles = mobileNumbersSchema.parse(mobileEdit.after)
   }
 
+  const previousStatus = account.followUp.currentInteraction?.status ?? "Pending"
   const taskId = account.followUp.tab === "completed"
     ? id
     : account.followUp.currentInteraction?.taskId ?? account.followUp.attemptId ?? id
   const createdAt = new Date().toISOString()
+
+  // Apply V2 outcome side-effects (suppression, verification status, auto-disable)
+  const nextVerification: VerificationStatus = v2Extra?.verificationStatus
+    ?? (outcome === "Invalid Contact Number" ? "invalid_contact"
+      : outcome === "Business Closed" ? "business_closed"
+      : outcome === "Do Not Contact" ? "do_not_contact"
+      : existingMeta?.verificationStatus ?? "unverified")
+  const nextSuspendUntil = v2Extra?.suspendUntil !== undefined
+    ? v2Extra.suspendUntil
+    : existingMeta?.contactSuspendedUntil ?? null
+  const nextAutoDisabled = v2Extra?.autoFollowupDisabled !== undefined
+    ? v2Extra.autoFollowupDisabled
+    : (outcome === "Business Closed" || outcome === "Do Not Contact" ? true : existingMeta?.autoFollowupDisabled ?? false)
+  const nextProspectReason = v2Extra?.prospectReason !== undefined
+    ? v2Extra.prospectReason
+    : existingMeta?.prospectReason ?? null
+  // Prevent Staff from reversing Do Not Contact or Business Closed without Owner authorization
+  if (
+    role === "staff" &&
+    (existingMeta?.verificationStatus === "do_not_contact" || existingMeta?.verificationStatus === "business_closed") &&
+    nextVerification !== existingMeta.verificationStatus
+  ) {
+    throw new Error("Only the Owner can reverse Do Not Contact or Business Closed status.")
+  }
+  const metaChanged = Boolean(
+    v2Extra?.verificationStatus !== undefined ||
+    v2Extra?.suspendUntil !== undefined ||
+    v2Extra?.autoFollowupDisabled !== undefined ||
+    v2Extra?.prospectReason !== undefined ||
+    outcome === "Invalid Contact Number" ||
+    outcome === "Business Closed" ||
+    outcome === "Do Not Contact" ||
+    outcome === "Not Interested",
+  )
 
   const statements = [
     ...(updatedMobiles !== null
@@ -792,12 +1001,16 @@ export async function saveFollowUpDb(
       `INSERT INTO follow_up_events (
         id, customer_id, task_id, submission_id, recorded_by, follow_up_by,
         communication_method, contact_date, purchase_date, response, remarks,
-        next_date, status, reason_ids, created_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15)`,
+        next_date, status, reason_ids, created_at,
+        authenticated_account, outcome, customer_requirements, next_time,
+        next_action, priority, previous_status, system_generated
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16,$17,$18,$19,$20,$21,$22,false)`,
       [
         id, customerId, taskId, submissionId ?? null, recordedByUserId, data.followUpBy,
         data.communicationMethod, data.contactDate, account.activity.last, data.response,
         data.remarks, data.nextDate || null, data.status, JSON.stringify(reasonIds), createdAt,
+        actorAccount, outcome ?? null, customerRequirements, nextTime,
+        nextAction, priority, previousStatus,
       ],
     ),
     sql.query(
@@ -813,6 +1026,35 @@ export async function saveFollowUpDb(
       [taskId, customerId, data.status, account.activity.last, JSON.stringify(reasonIds), id, data.nextDate || null],
     ),
     sql.query(
+      `INSERT INTO follow_up_audit_log (customer_id, action_type, actor_user_id, actor_account, follow_up_by, details)
+       VALUES ($1, 'follow_up_recorded', $2, $3, $4, $5::jsonb)`,
+      [
+        customerId, recordedByUserId, actorAccount, data.followUpBy,
+        JSON.stringify({
+          eventId: id, method: data.communicationMethod, response: data.response,
+          outcome: outcome ?? null, previousStatus, status: data.status,
+          nextDate: data.nextDate || null, nextTime, nextAction,
+          priority, remarks: data.remarks, customerRequirements,
+        }),
+      ],
+    ),
+    ...(metaChanged
+      ? [sql.query(
+          `INSERT INTO customer_follow_up_meta (
+             customer_id, verification_status, prospect_reason, contact_suspended_until,
+             auto_followup_disabled, updated_by, updated_at
+           ) VALUES ($1,$2,$3,$4,$5,$6,now())
+           ON CONFLICT (customer_id) DO UPDATE SET
+             verification_status = EXCLUDED.verification_status,
+             prospect_reason = COALESCE(EXCLUDED.prospect_reason, customer_follow_up_meta.prospect_reason),
+             contact_suspended_until = EXCLUDED.contact_suspended_until,
+             auto_followup_disabled = EXCLUDED.auto_followup_disabled,
+             updated_by = EXCLUDED.updated_by,
+             updated_at = now()`,
+          [customerId, nextVerification, nextProspectReason, nextSuspendUntil, nextAutoDisabled, recordedByUserId],
+        )]
+      : []),
+    sql.query(
       `INSERT INTO sync_state (id, revision, updated_at) VALUES (1, 2, now())
        ON CONFLICT (id) DO UPDATE SET revision = sync_state.revision + 1, updated_at = now()`,
     ),
@@ -822,13 +1064,316 @@ export async function saveFollowUpDb(
   const sync = await getSyncState(sql)
   const newEvent: FollowUpEvent = {
     ...data, id, taskId, createdAt, customerId, purchaseDate: account.activity.last, reasonIds,
+    authenticatedAccount: actorAccount, outcome, customerRequirements,
+    nextTime: nextTime ?? undefined, nextAction: nextAction ?? undefined,
+    priority: priority ?? undefined, previousStatus, systemGenerated: false,
   }
+  const updatedMeta: CustomerFollowUpMeta | undefined = metaChanged
+    ? {
+        customerId,
+        assignedTo: existingMeta?.assignedTo ?? null,
+        assignedAt: existingMeta?.assignedAt ?? null,
+        assignedBy: existingMeta?.assignedBy ?? null,
+        priorityOverride: existingMeta?.priorityOverride ?? null,
+        verificationStatus: nextVerification,
+        verificationNotes: existingMeta?.verificationNotes ?? "",
+        prospectReason: nextProspectReason,
+        contactSuspendedUntil: nextSuspendUntil,
+        autoFollowupDisabled: nextAutoDisabled,
+        updatedAt: createdAt,
+      }
+    : undefined
+
   return {
     syncRevision: sync.revision,
     customerId,
     followUps: [...scopedState.followUps, newEvent],
     customer: updatedMobiles !== null ? { ...customer, mobileNumbers: updatedMobiles } : undefined,
+    customerMeta: updatedMeta,
   }
+}
+
+export async function saveCustomerContactDb(
+  sql: Sql,
+  userId: string,
+  actorAccount: string,
+  customerId: string,
+  mobiles: string[],
+  email: string,
+) {
+  const rows = await loadCustomerRows(sql, customerId)
+  const row = rows[0]
+  if (!row) throw new Error("Customer was not found.")
+  const parsedMobiles = mobileNumbersSchema.parse(mobiles)
+  const cleanEmail = email.trim().slice(0, 180)
+  await sql.transaction([
+    sql.query(
+      `UPDATE customers SET mobile_numbers = $2::jsonb, email = $3, updated_at = now() WHERE id = $1`,
+      [customerId, JSON.stringify(parsedMobiles), cleanEmail],
+    ),
+    sql.query(
+      `INSERT INTO follow_up_audit_log (customer_id, action_type, actor_user_id, actor_account, details)
+       VALUES ($1, 'verification_changed', $2, $3, $4::jsonb)`,
+      [customerId, userId, actorAccount, JSON.stringify({ updatedMobiles: parsedMobiles.length, emailUpdated: Boolean(cleanEmail) })],
+    ),
+    sql.query(
+      `INSERT INTO sync_state (id, revision, updated_at) VALUES (1, 2, now())
+       ON CONFLICT (id) DO UPDATE SET revision = sync_state.revision + 1, updated_at = now()`,
+    ),
+  ])
+  const sync = await getSyncState(sql)
+  return {
+    syncRevision: sync.revision,
+    customer: mapCustomer({ ...row, email: cleanEmail, mobile_numbers: parsedMobiles }),
+  }
+}
+
+export async function saveFollowUpV2ConfigDb(
+  sql: Sql,
+  userId: string,
+  actorAccount: string,
+  rawConfig: Partial<FollowUpV2Config>,
+) {
+  const config = normalizeV2Config(rawConfig)
+  await sql.transaction([
+    sql.query(
+      `INSERT INTO follow_up_v2_config (
+         id, daily_target, allocation_recurring, allocation_reactivation, allocation_development,
+         repeat_intervals_days, default_repeat_interval_days, working_days, outcome_rules,
+         updated_by, updated_at
+       ) VALUES (1,$1,$2,$3,$4,$5::jsonb,$6,$7::jsonb,$8::jsonb,$9,now())
+       ON CONFLICT (id) DO UPDATE SET
+         daily_target = EXCLUDED.daily_target,
+         allocation_recurring = EXCLUDED.allocation_recurring,
+         allocation_reactivation = EXCLUDED.allocation_reactivation,
+         allocation_development = EXCLUDED.allocation_development,
+         repeat_intervals_days = EXCLUDED.repeat_intervals_days,
+         default_repeat_interval_days = EXCLUDED.default_repeat_interval_days,
+         working_days = EXCLUDED.working_days,
+         outcome_rules = EXCLUDED.outcome_rules,
+         updated_by = EXCLUDED.updated_by,
+         updated_at = now()`,
+      [
+        config.dailyTarget,
+        config.allocationRecurring,
+        config.allocationReactivation,
+        config.allocationDevelopment,
+        JSON.stringify(config.repeatIntervalsDays),
+        config.defaultRepeatIntervalDays,
+        JSON.stringify(config.workingDays),
+        JSON.stringify(config.outcomeRules),
+        userId,
+      ],
+    ),
+    sql.query(
+      `INSERT INTO follow_up_audit_log (customer_id, action_type, actor_user_id, actor_account, details)
+       VALUES (NULL, 'config_changed', $1, $2, $3::jsonb)`,
+      [userId, actorAccount, JSON.stringify({ dailyTarget: config.dailyTarget, allocationRecurring: config.allocationRecurring, allocationReactivation: config.allocationReactivation, allocationDevelopment: config.allocationDevelopment })],
+    ),
+    sql.query(
+      `INSERT INTO sync_state (id, revision, updated_at) VALUES (1, 2, now())
+       ON CONFLICT (id) DO UPDATE SET revision = sync_state.revision + 1, updated_at = now()`,
+    ),
+  ])
+  const sync = await getSyncState(sql)
+  return { syncRevision: sync.revision, followUpV2Config: { ...config, updatedAt: new Date().toISOString() } }
+}
+
+export async function assignCustomersDb(
+  sql: Sql,
+  userId: string,
+  actorAccount: string,
+  assignments: Array<{ customerId: string; assignedTo: string | null }>,
+) {
+  const clean = assignments
+    .filter(a => a.customerId.trim().length > 0)
+    .slice(0, 500)
+    .map(a => ({ customerId: a.customerId.trim(), assignedTo: a.assignedTo?.trim().slice(0, 100) || null }))
+  if (!clean.length) throw new Error("Select at least one customer to assign.")
+
+  const statements = []
+  const nowIso = new Date().toISOString()
+  for (const item of clean) {
+    const assignedAt = item.assignedTo ? nowIso : null
+    const assignedBy = item.assignedTo ? userId : null
+    statements.push(
+      sql.query(
+        `INSERT INTO customer_follow_up_meta (customer_id, assigned_to, assigned_at, assigned_by, updated_by, updated_at)
+         VALUES ($1, $2, $3, $4, $5, now())
+         ON CONFLICT (customer_id) DO UPDATE SET
+           assigned_to = EXCLUDED.assigned_to,
+           assigned_at = EXCLUDED.assigned_at,
+           assigned_by = EXCLUDED.assigned_by,
+           updated_by = EXCLUDED.updated_by,
+           updated_at = now()`,
+        [item.customerId, item.assignedTo, assignedAt, assignedBy, userId],
+      ),
+      sql.query(
+        `INSERT INTO follow_up_audit_log (customer_id, action_type, actor_user_id, actor_account, follow_up_by, details)
+         VALUES ($1, 'assignment_changed', $2, $3, $4, $5::jsonb)`,
+        [item.customerId, userId, actorAccount, item.assignedTo, JSON.stringify({ assignedTo: item.assignedTo })],
+      ),
+    )
+  }
+  statements.push(sql.query(
+    `INSERT INTO sync_state (id, revision, updated_at) VALUES (1, 2, now())
+     ON CONFLICT (id) DO UPDATE SET revision = sync_state.revision + 1, updated_at = now()`,
+  ))
+  await sql.transaction(statements)
+
+  const ids = clean.map(c => c.customerId)
+  const [rows, sync] = await Promise.all([
+    safeQuery<Parameters<typeof mapMetaRow>[0]>(
+      sql,
+      `SELECT customer_id, assigned_to, assigned_at::text AS assigned_at, assigned_by,
+              priority_override, verification_status, verification_notes, prospect_reason,
+              contact_suspended_until::text AS contact_suspended_until, auto_followup_disabled,
+              updated_at::text AS updated_at
+         FROM customer_follow_up_meta WHERE customer_id = ANY($1::text[])`,
+      [ids],
+    ),
+    getSyncState(sql),
+  ])
+  return { syncRevision: sync.revision, updatedMeta: rows.map(mapMetaRow) }
+}
+
+export async function overrideCustomerPriorityDb(
+  sql: Sql,
+  userId: string,
+  actorAccount: string,
+  customerId: string,
+  priorityOverride: PriorityLevel | null,
+) {
+  const exists = await sql.query(`SELECT id FROM customers WHERE id = $1`, [customerId])
+  if (!exists.length) throw new Error("Customer was not found.")
+  await sql.transaction([
+    sql.query(
+      `INSERT INTO customer_follow_up_meta (customer_id, priority_override, updated_by, updated_at)
+       VALUES ($1, $2, $3, now())
+       ON CONFLICT (customer_id) DO UPDATE SET
+         priority_override = EXCLUDED.priority_override,
+         updated_by = EXCLUDED.updated_by,
+         updated_at = now()`,
+      [customerId, priorityOverride, userId],
+    ),
+    sql.query(
+      `INSERT INTO follow_up_audit_log (customer_id, action_type, actor_user_id, actor_account, details)
+       VALUES ($1, 'priority_changed', $2, $3, $4::jsonb)`,
+      [customerId, userId, actorAccount, JSON.stringify({ priorityOverride })],
+    ),
+    sql.query(
+      `INSERT INTO sync_state (id, revision, updated_at) VALUES (1, 2, now())
+       ON CONFLICT (id) DO UPDATE SET revision = sync_state.revision + 1, updated_at = now()`,
+    ),
+  ])
+  const [rows, sync] = await Promise.all([
+    safeQuery<Parameters<typeof mapMetaRow>[0]>(
+      sql,
+      `SELECT customer_id, assigned_to, assigned_at::text AS assigned_at, assigned_by,
+              priority_override, verification_status, verification_notes, prospect_reason,
+              contact_suspended_until::text AS contact_suspended_until, auto_followup_disabled,
+              updated_at::text AS updated_at
+         FROM customer_follow_up_meta WHERE customer_id = $1`,
+      [customerId],
+    ),
+    getSyncState(sql),
+  ])
+  return { syncRevision: sync.revision, customerMeta: rows[0] ? mapMetaRow(rows[0]) : undefined }
+}
+
+export async function updateCustomerVerificationDb(
+  sql: Sql,
+  role: UserRole,
+  userId: string,
+  actorAccount: string,
+  customerId: string,
+  patch: {
+    verificationStatus: VerificationStatus
+    verificationNotes?: string
+    prospectReason?: ProspectReason | null
+    clearSuspension?: boolean
+  },
+) {
+  const existingRows = await safeQuery<Parameters<typeof mapMetaRow>[0]>(
+    sql,
+    `SELECT customer_id, assigned_to, assigned_at::text AS assigned_at, assigned_by,
+            priority_override, verification_status, verification_notes, prospect_reason,
+            contact_suspended_until::text AS contact_suspended_until, auto_followup_disabled,
+            updated_at::text AS updated_at
+       FROM customer_follow_up_meta WHERE customer_id = $1`,
+    [customerId],
+  )
+  const existing = existingRows[0] ? mapMetaRow(existingRows[0]) : undefined
+  if (
+    role === "staff" &&
+    (existing?.verificationStatus === "do_not_contact" || existing?.verificationStatus === "business_closed") &&
+    patch.verificationStatus !== existing.verificationStatus
+  ) {
+    throw new Error("Only the Owner can reverse Do Not Contact or Business Closed status.")
+  }
+  const autoDisabled = patch.verificationStatus === "business_closed" || patch.verificationStatus === "do_not_contact"
+  const suspended = patch.clearSuspension && role === "owner" ? null : existing?.contactSuspendedUntil ?? null
+  await sql.transaction([
+    sql.query(
+      `INSERT INTO customer_follow_up_meta (
+         customer_id, verification_status, verification_notes, prospect_reason,
+         contact_suspended_until, auto_followup_disabled, updated_by, updated_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,now())
+       ON CONFLICT (customer_id) DO UPDATE SET
+         verification_status = EXCLUDED.verification_status,
+         verification_notes = EXCLUDED.verification_notes,
+         prospect_reason = EXCLUDED.prospect_reason,
+         contact_suspended_until = EXCLUDED.contact_suspended_until,
+         auto_followup_disabled = EXCLUDED.auto_followup_disabled,
+         updated_by = EXCLUDED.updated_by,
+         updated_at = now()`,
+      [
+        customerId,
+        patch.verificationStatus,
+        (patch.verificationNotes ?? existing?.verificationNotes ?? "").trim().slice(0, 500),
+        patch.prospectReason !== undefined ? patch.prospectReason : (existing?.prospectReason ?? null),
+        suspended,
+        autoDisabled,
+        userId,
+      ],
+    ),
+    sql.query(
+      `INSERT INTO follow_up_audit_log (customer_id, action_type, actor_user_id, actor_account, details)
+       VALUES ($1, 'verification_changed', $2, $3, $4::jsonb)`,
+      [customerId, userId, actorAccount, JSON.stringify(patch)],
+    ),
+    sql.query(
+      `INSERT INTO sync_state (id, revision, updated_at) VALUES (1, 2, now())
+       ON CONFLICT (id) DO UPDATE SET revision = sync_state.revision + 1, updated_at = now()`,
+    ),
+  ])
+  const [rows, sync] = await Promise.all([
+    safeQuery<Parameters<typeof mapMetaRow>[0]>(
+      sql,
+      `SELECT customer_id, assigned_to, assigned_at::text AS assigned_at, assigned_by,
+              priority_override, verification_status, verification_notes, prospect_reason,
+              contact_suspended_until::text AS contact_suspended_until, auto_followup_disabled,
+              updated_at::text AS updated_at
+         FROM customer_follow_up_meta WHERE customer_id = $1`,
+      [customerId],
+    ),
+    getSyncState(sql),
+  ])
+  return { syncRevision: sync.revision, customerMeta: rows[0] ? mapMetaRow(rows[0]) : undefined }
+}
+
+export async function loadCustomerAuditLogDb(sql: Sql, customerId: string) {
+  const rows = await safeQuery<Parameters<typeof mapAuditRow>[0]>(
+    sql,
+    `SELECT id, customer_id, action_type, actor_user_id, actor_account, follow_up_by, details,
+            created_at::text AS created_at
+       FROM follow_up_audit_log
+      WHERE customer_id = $1
+      ORDER BY created_at DESC, id DESC
+      LIMIT 100`,
+    [customerId],
+  )
+  return { entries: rows.map(mapAuditRow) }
 }
 
 export async function saveProductDb(sql: Sql, productId: string, categoryId: string, nature: PurchasingNature) {
@@ -981,6 +1526,30 @@ export async function applyWorkbookToNeon(
         it.source.row, it.source.sheet ?? null, it.source.billDate || null,
       ]),
     )
+  }
+
+  // Record non-destructive follow-up reassessment audit entries for customers
+  // who received new invoices. Never delete historical follow-up records and never
+  // close unrelated scheduled callbacks, complaints, or requirements.
+  if (newInvoices.length > 0) {
+    const affectedIds = [...new Set(newInvoices.map(inv => inv.customerId))]
+    const prevInvoiceCustomers = new Set(current.invoices.map(inv => inv.customerId))
+    for (const cid of affectedIds.slice(0, 500)) {
+      const wasProspect = !prevInvoiceCustomers.has(cid)
+      await safeQuery(
+        sql,
+        `INSERT INTO follow_up_audit_log (customer_id, action_type, actor_user_id, actor_account, details)
+         VALUES ($1, 'import_reassessment', $2, 'system-import', $3::jsonb)`,
+        [
+          cid, userId,
+          JSON.stringify({
+            importId: record.id,
+            convertedFromProspect: wasProspect,
+            newInvoiceCount: newInvoices.filter(i => i.customerId === cid).length,
+          }),
+        ],
+      )
+    }
   }
 
   await bumpSync(sql)
