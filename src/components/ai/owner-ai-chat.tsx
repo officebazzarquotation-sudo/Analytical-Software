@@ -1,7 +1,16 @@
 import { useEffect, useRef, useState } from "react"
 import {
-  Check, Copy, Database, Maximize2, Minimize2, PhoneCall, RotateCcw, Send, Sparkles, X,
+  AlertTriangle, CalendarRange, Check, Copy, Database, Maximize2, Minimize2,
+  Package, PhoneCall, PhoneOff, RotateCcw, Send, Sparkles, TrendingUp, UsersRound, X,
 } from "lucide-react"
+
+interface StarterPromptItem {
+  label: string
+  description: string
+  prompt: string
+  icon?: typeof TrendingUp
+  tone?: "blue" | "cyan" | "violet" | "amber" | "green" | "red"
+}
 
 interface SourceCitation {
   tool: string
@@ -18,11 +27,55 @@ interface ChatMessage {
   model?: string
 }
 
-const OWNER_STARTER_PROMPTS = [
-  "Give me a sales summary by financial year",
-  "Top 10 customers in FY 2026–27",
-  "Which top customers are missing mobile numbers?",
-  "Top 10 selling products by value",
+const OWNER_STARTER_ITEMS: StarterPromptItem[] = [
+  {
+    label: "FY Sales Comparison",
+    description: "Compare FY 2024–25, 2025–26 & 2026–27 totals",
+    prompt: "Compare FY 2024–25, FY 2025–26, and FY 2026–27 gross, GST, and net sales with invoice counts and YoY growth.",
+    icon: TrendingUp,
+    tone: "blue",
+  },
+  {
+    label: "Monthly Breakdown",
+    description: "FY 2026–27 month-by-month sales & invoices",
+    prompt: "Show the monthly gross, GST, and net sales breakdown with invoice counts for FY 2026–27.",
+    icon: CalendarRange,
+    tone: "cyan",
+  },
+  {
+    label: "Top 10 Customers",
+    description: "Highest-billing accounts this financial year",
+    prompt: "List the top 10 customers in FY 2026–27 by net sales with invoice counts, gross sales, and cities.",
+    icon: UsersRound,
+    tone: "violet",
+  },
+  {
+    label: "Best-Selling Products",
+    description: "Top products by verified item sales value",
+    prompt: "Show the top 10 products by verified item sales value in FY 2026–27 with total quantities and customer counts.",
+    icon: Package,
+    tone: "green",
+  },
+  {
+    label: "Overdue Repeat Buyers",
+    description: "Past the fixed 7-day grace period",
+    prompt: "Which recurring customers are overdue after the fixed 7-day grace period and need immediate follow-up? Include their last purchase date and overdue days.",
+    icon: AlertTriangle,
+    tone: "amber",
+  },
+  {
+    label: "Missing Phone Numbers",
+    description: "Top spenders without a contact number",
+    prompt: "List the top 10 highest-billing customers who are missing mobile numbers in the database.",
+    icon: PhoneOff,
+    tone: "red",
+  },
+]
+
+const OWNER_QUICK_CHIPS = [
+  "December 2026 sales",
+  "City-wise sales summary",
+  "Follow-up status overview",
 ]
 
 const STAFF_STARTER_PROMPTS = [
@@ -44,6 +97,8 @@ interface AiChatConfig {
   fabTitle: string
   loadingLabel: string
   starterPrompts: string[]
+  starterItems?: StarterPromptItem[]
+  quickChips?: string[]
   variant: "owner" | "staff"
 }
 
@@ -315,22 +370,65 @@ function AiChatWidget({ config }: { config: AiChatConfig }) {
 
         <div className="ai-chat-body" ref={scrollRef}>
           {messages.length === 0 && (
-            <div className="ai-welcome">
+            <div className={"ai-welcome" + (config.starterItems ? " ai-welcome-rich" : "")}>
               <div className={"ai-welcome-icon" + (isStaff ? " ai-welcome-icon-staff" : "")}><FabIcon size={22} /></div>
               <h3>{config.welcomeTitle}</h3>
               <p>{config.welcomeDetail}</p>
-              <div className="ai-chips">
-                {config.starterPrompts.map(prompt => (
-                  <button
-                    key={prompt}
-                    type="button"
-                    className="ai-chip"
-                    onClick={() => void sendMessage(prompt)}
-                  >
-                    {prompt}
-                  </button>
-                ))}
-              </div>
+              {config.starterItems ? (
+                <>
+                  <div className="ai-starter-grid">
+                    {config.starterItems.map(item => {
+                      const ItemIcon = item.icon ?? Sparkles
+                      return (
+                        <button
+                          key={item.label}
+                          type="button"
+                          className="ai-starter-card"
+                          onClick={() => void sendMessage(item.prompt)}
+                        >
+                          <span className={"ai-starter-icon ai-tone-" + (item.tone ?? "blue")}>
+                            <ItemIcon size={15} />
+                          </span>
+                          <span className="ai-starter-text">
+                            <strong>{item.label}</strong>
+                            <small>{item.description}</small>
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                  {config.quickChips && config.quickChips.length > 0 && (
+                    <div className="ai-quick-row">
+                      <span className="ai-quick-label">Quick ask</span>
+                      <div className="ai-chips ai-chips-compact">
+                        {config.quickChips.map(prompt => (
+                          <button
+                            key={prompt}
+                            type="button"
+                            className="ai-chip"
+                            onClick={() => void sendMessage(prompt)}
+                          >
+                            {prompt}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="ai-chips">
+                  {config.starterPrompts.map(prompt => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      className="ai-chip"
+                      onClick={() => void sendMessage(prompt)}
+                    >
+                      {prompt}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -430,14 +528,16 @@ export function OwnerAiChat() {
     endpoint: "/__ob/api/ai/chat",
     title: "OB AI Assistant",
     subtitle: "Owner-only · Live Neon RAG",
-    welcomeTitle: "Ask your database anything",
-    welcomeDetail: "Live read-only queries across customers, invoices, items, purchase cycles, and follow-ups.",
+    welcomeTitle: "Your business, on demand",
+    welcomeDetail: "Pick a starting analysis below, or ask about any customer, product, city, GST figure, or follow-up.",
     placeholder: "Ask about sales, customers, products, follow-ups…",
     openLabel: "Open AI Database Assistant",
     closeLabel: "Close AI Database Assistant",
     fabTitle: "AI Database Assistant (Owner only)",
     loadingLabel: "Querying Neon database…",
-    starterPrompts: OWNER_STARTER_PROMPTS,
+    starterPrompts: [],
+    starterItems: OWNER_STARTER_ITEMS,
+    quickChips: OWNER_QUICK_CHIPS,
     variant: "owner",
   }} />
 }
