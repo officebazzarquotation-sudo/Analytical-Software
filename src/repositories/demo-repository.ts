@@ -21,6 +21,7 @@ export interface FollowUpV2ExtraInput {
   suspendUntil?: string | null
   autoFollowupDisabled?: boolean
   creditedUserId?: string
+  expectedLatestEventId?: string | null
 }
 
 export interface DemoRepository {

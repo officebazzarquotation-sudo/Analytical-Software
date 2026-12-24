@@ -2,9 +2,11 @@ import type { SyncedState } from "./neon-repository"
 
 const DB_NAME = "ob-analytical-neon-cache"
 const STORE_NAME = "snapshots"
-const KEY = "current"
+const KEY = "current-v4"
+const CACHE_SCHEMA_VERSION = 4
 
 interface CachedEntry {
+  version?: number
   cacheKey: string
   revision: string
   state: SyncedState
@@ -33,7 +35,7 @@ export async function readCachedSnapshot(cacheKey: string, revision: string): Pr
       req.onerror = () => reject(req.error)
     })
     db.close()
-    if (!entry || entry.cacheKey !== cacheKey || entry.revision !== revision) return null
+    if (!entry || entry.version !== CACHE_SCHEMA_VERSION || entry.cacheKey !== cacheKey || entry.revision !== revision) return null
     return entry.state
   } catch {
     return null
@@ -45,7 +47,7 @@ export async function writeCachedSnapshot(cacheKey: string, revision: string, st
     const db = await openDb()
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readwrite")
-      tx.objectStore(STORE_NAME).put({ cacheKey, revision, state } satisfies CachedEntry, KEY)
+      tx.objectStore(STORE_NAME).put({ version: CACHE_SCHEMA_VERSION, cacheKey, revision, state } satisfies CachedEntry, KEY)
       tx.oncomplete = () => resolve()
       tx.onerror = () => reject(tx.error)
     })

@@ -297,6 +297,7 @@ export function FollowUpWorkspace({
           verificationStatus: suggestion?.verificationStatus,
           autoFollowupDisabled: suggestion?.disableAuto ? true : undefined,
           prospectReason: prospectReasonDraft || undefined,
+          expectedLatestEventId: last?.id ?? null,
           ...(creditedStaff ? { creditedUserId: creditedStaff.id } : {}),
         },
       )
@@ -342,7 +343,6 @@ export function FollowUpWorkspace({
           {record && <span className={"v2-prio v2-prio-" + record.priority.toLowerCase()}>
             {PRIORITY_LABELS[record.priority]}{record.prioritySource === "override" ? " *" : ""}
           </span>}
-          {record?.assignedTo && <span className="v2-chip-static">Assigned: {record.assignedTo}</span>}
           {record && record.verificationStatus !== "unverified" && <span className="v2-chip-static">{VERIFICATION_LABELS[record.verificationStatus]}</span>}
           {meta?.contactSuspendedUntil && <span className="v2-chip-static">Suspended until {date(meta.contactSuspendedUntil)}</span>}
         </div>

@@ -8,8 +8,13 @@ import { purchaseRules } from "@/domain/products/activity"
 import type { ImportRecord } from "@/domain/types"
 
 function importDate(record?: ImportRecord) {
-  if (!record) return null
-  const value = new Date(record.importedAt)
+  if (!record?.importedAt) return null
+  // Normalize PostgreSQL timestamptz text ("2026-12-21 07:39:31.576+00") to strict ISO-8601
+  const normalized = record.importedAt
+    .trim()
+    .replace(" ", "T")
+    .replace(/([+-]\d{2})$/, "$1:00")
+  const value = new Date(normalized)
   return Number.isNaN(value.valueOf()) ? null : kolkataDate(value)
 }
 

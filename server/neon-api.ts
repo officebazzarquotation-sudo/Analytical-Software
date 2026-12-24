@@ -15,23 +15,18 @@ import {
   type SessionUser, type UserRole,
 } from "./auth"
 import {
-  applyWorkbookToNeon, assignCustomersDb, confirmImportDeletionDb, getSyncState,
+  applyWorkbookToNeon, confirmImportDeletionDb, getSyncState,
   loadBootstrapState, loadCustomerAuditLogDb, loadInvoicesChunk, loadItemsChunk, loadWorkspaceState,
   markNotificationsReadDb, overrideCustomerPriorityDb, previewImportDeletionDb,
   saveCustomerContactDb, saveCustomerMobilesDb, saveFollowUpDb, saveFollowUpV2ConfigDb,
   saveProductDb, saveSettingsDb, updateCustomerVerificationDb,
 } from "./neon-db"
-import { runAutomationEngine } from "./automation-engine"
 import {
   isIndividualStaff,
   loadV3BootstrapSlice,
   markUserNotificationsReadDb,
-  reassignTaskDb,
-  saveAutomationConfigFieldsDb,
-  transferCustomerOwnershipDb,
-  updateStaffAutomationSettingsDb,
 } from "./v3-db"
-import { AVAILABILITY_STATUSES, FOLLOW_UP_OUTCOMES, PRIORITY_LEVELS, PROSPECT_REASONS, VERIFICATION_STATUSES } from "../src/domain/types"
+import { FOLLOW_UP_OUTCOMES, PRIORITY_LEVELS, PROSPECT_REASONS, VERIFICATION_STATUSES } from "../src/domain/types"
 import { runOwnerAiChat } from "./ai-rag"
 import { runStaffFollowUpAiChat } from "./staff-ai-rag"
 
@@ -141,30 +136,9 @@ export async function handleNeonApi(
   const method = (request.method ?? "GET").toUpperCase()
 
   try {
-    // Scheduled daily automation cron endpoint (Vercel Cron / external scheduler)
-    // Authenticated strictly via CRON_SECRET bearer token — fails closed when unset/mismatched.
+    // Task allocation cron disabled in shared Follow-up Management workflow
     if ((method === "GET" || method === "POST") && path === "/cron/daily-follow-ups") {
-      const expected = (process.env.CRON_SECRET ?? "").trim()
-      const authHeader = String(request.headers["authorization"] ?? "")
-      if (!expected || authHeader !== `Bearer ${expected}`) {
-        sendJson(request, response, 401, { error: "Unauthorized cron invocation." })
-        return
-      }
-      const result = await runAutomationEngine(sql, {
-        triggerType: "scheduled",
-        initiatedByUserId: null,
-        initiatedByLabel: "vercel-cron",
-        previewOnly: false,
-        force: false,
-      })
-      sendJson(request, response, 200, {
-        ok: true,
-        run: result.run,
-        eligibleCount: result.plan.eligibleCount,
-        assignedCount: result.plan.assignments.length,
-        carriedForward: result.plan.carryForwards.length,
-        skippedReason: result.plan.skippedReason,
-      })
+      sendJson(request, response, 410, { error: "Automated task allocation cron is disabled." })
       return
     }
 
@@ -496,25 +470,32 @@ export async function handleNeonApi(
             : undefined
           const form = { ...(rawForm as FollowUpInput) }
 
-          // Section 11 & 21: Strict server-side Follow-up By lock & task ownership check for individual staff
+          // Shared customer follow-up list: all authorised staff can update any customer.
+          // Individual staff logins remain strictly locked to their own Follow-up By identity.
           let creditedUserId: string | null = null
           if (isIndividualStaff(user)) {
-            const openAssigned = await sql.query(
-              `SELECT assigned_user_id FROM follow_up_tasks WHERE customer_id = $1 AND status <> 'Completed' AND assigned_user_id IS NOT NULL LIMIT 5`,
-              [cid],
-            )
-            const assignedToOther = (openAssigned as Array<{ assigned_user_id: string }>).some(
-              t => t.assigned_user_id && t.assigned_user_id !== user.id,
-            )
-            if (assignedToOther) {
-              sendJson(request, response, 403, { error: "This task is assigned to another staff member." })
-              return
-            }
-            // Server forces Follow-up By to the authenticated staff account's name!
             form.followUpBy = user.name
             creditedUserId = user.id
           } else if (user.role === "owner" && typeof extraObj?.creditedUserId === "string" && extraObj.creditedUserId) {
             creditedUserId = extraObj.creditedUserId
+          }
+
+          // Safe concurrent-update detection: if another team member saved a newer event
+          // while this drawer was open, notify the caller with HTTP 409 before overwriting.
+          if (extraObj && "expectedLatestEventId" in extraObj) {
+            const expectedId = typeof extraObj.expectedLatestEventId === "string" ? extraObj.expectedLatestEventId : null
+            const latestRows = await sql.query(
+              `SELECT id FROM follow_up_events WHERE customer_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1`,
+              [cid],
+            )
+            const currentLatestId = (latestRows[0] as { id?: string } | undefined)?.id ?? null
+            if (currentLatestId !== expectedId) {
+              sendJson(request, response, 409, {
+                error: "Another team member updated this customer just now. Close and reopen to review the latest communication before saving.",
+                conflict: true,
+              })
+              return
+            }
           }
 
           const patch = await saveFollowUpDb(
@@ -560,66 +541,14 @@ export async function handleNeonApi(
           sendJson(request, response, 200, { ok: true, patch })
           return
         }
-        case "previewAutomation": {
-          if (!requireOwner(user, response, request)) return
-          const result = await runAutomationEngine(sql, {
-            triggerType: "manual",
-            initiatedByUserId: user.id,
-            initiatedByLabel: user.name || user.email,
-            previewOnly: true,
-            force: true,
-          })
-          sendJson(request, response, 200, { ok: true, ...result })
-          return
-        }
-        case "runAutomation": {
-          if (!requireOwner(user, response, request)) return
-          const result = await runAutomationEngine(sql, {
-            triggerType: "manual",
-            initiatedByUserId: user.id,
-            initiatedByLabel: user.name || user.email,
-            previewOnly: false,
-            force: true,
-          })
-          sendJson(request, response, 200, { ok: true, ...result })
-          return
-        }
-        case "saveAutomationConfig": {
-          if (!requireOwner(user, response, request)) return
-          const config = await saveAutomationConfigFieldsDb(sql, user, (args[0] ?? {}) as Record<string, unknown>)
-          sendJson(request, response, 200, { ok: true, config })
-          return
-        }
-        case "updateStaffAutomationSettings": {
-          if (!requireOwner(user, response, request)) return
-          const targetId = identifier.parse(args[0])
-          const patch = z.object({
-            dailyTaskTarget: z.number().int().min(0).max(500).optional(),
-            automationEnabled: z.boolean().optional(),
-            availabilityStatus: z.enum(AVAILABILITY_STATUSES).optional(),
-            allocationRecurring: z.number().int().min(0).max(500).nullable().optional(),
-            allocationReactivation: z.number().int().min(0).max(500).nullable().optional(),
-            allocationDevelopment: z.number().int().min(0).max(500).nullable().optional(),
-          }).parse(args[1] ?? {})
-          const member = await updateStaffAutomationSettingsDb(sql, user, targetId, patch)
-          sendJson(request, response, 200, { ok: true, member })
-          return
-        }
-        case "transferCustomerOwnership": {
-          if (!requireOwner(user, response, request)) return
-          const customerIds = z.array(z.string().min(1)).min(1).max(500).parse(args[0])
-          const newOwnerUserId = args[1] === null ? null : identifier.parse(args[1])
-          const result = await transferCustomerOwnershipDb(sql, user, customerIds, newOwnerUserId)
-          sendJson(request, response, 200, { ok: true, ...result })
-          return
-        }
-        case "reassignTask": {
-          if (!requireOwner(user, response, request)) return
-          const taskId = identifier.parse(args[0])
-          const targetUserId = identifier.parse(args[1])
-          const temporary = Boolean(args[2])
-          const result = await reassignTaskDb(sql, user, taskId, targetUserId, temporary)
-          sendJson(request, response, 200, { ok: true, ...result })
+        case "previewAutomation":
+        case "runAutomation":
+        case "saveAutomationConfig":
+        case "updateStaffAutomationSettings":
+        case "transferCustomerOwnership":
+        case "reassignTask":
+        case "assignCustomers": {
+          sendJson(request, response, 410, { error: "Task allocation and customer assignment are disabled in the shared Follow-up Management workflow." })
           return
         }
         case "markUserNotificationsRead": {
@@ -646,16 +575,6 @@ export async function handleNeonApi(
         case "saveFollowUpV2Config": {
           if (!requireOwner(user, response, request)) return
           const patch = await saveFollowUpV2ConfigDb(sql, user.id, user.name || user.email, args[0] as Record<string, unknown>)
-          sendJson(request, response, 200, { ok: true, patch })
-          return
-        }
-        case "assignCustomers": {
-          if (!requireOwner(user, response, request)) return
-          const schema = z.array(z.object({
-            customerId: z.string().min(1),
-            assignedTo: z.string().max(100).nullable(),
-          })).min(1).max(500)
-          const patch = await assignCustomersDb(sql, user.id, user.name || user.email, schema.parse(args[0]))
           sendJson(request, response, 200, { ok: true, patch })
           return
         }

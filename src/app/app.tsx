@@ -10,6 +10,7 @@ const Customers = lazy(() => import("@/pages/customers/customers").then(module =
 const Products = lazy(() => import("@/pages/products/product-analysis").then(module => ({ default: module.ProductAnalysis })))
 const ProductDetail = lazy(() => import("@/pages/products/product-detail").then(module => ({ default: module.ProductDetail })))
 const CustomerDetail = lazy(() => import("@/pages/customers/customer-detail").then(module => ({ default: module.CustomerDetail })))
+const FollowUpDashboard = lazy(() => import("@/pages/follow-ups/follow-up-dashboard").then(module => ({ default: module.FollowUpDashboard })))
 const FollowUpReport = lazy(() => import("@/pages/follow-ups/follow-up-report").then(module => ({ default: module.FollowUpReport })))
 const ImportData = lazy(() => import("@/pages/imports/import-data").then(module => ({ default: module.ImportData })))
 const SettingsPage = lazy(() => import("@/pages/settings/settings").then(module => ({ default: module.SettingsPage })))
@@ -18,7 +19,7 @@ function OwnerOnly({ children }: { children: React.ReactNode }) {
   const { authUser } = useDemo()
   if (authUser?.role === "staff") {
     return <>
-      <Empty title="Access restricted" detail="Staff accounts have access to Follow-up Management only." />
+      <Empty title="Access restricted" detail="Staff accounts have access to Follow-up Dashboard and Follow-up Management only." />
       <Link className="text-link" to="/follow-ups">Open Follow-up Management</Link>
     </>
   }
@@ -36,6 +37,7 @@ export function App() {
       <Route path="products/:id" element={<OwnerOnly><ProductDetail /></OwnerOnly>} />
       <Route path="customers" element={<OwnerOnly><Customers /></OwnerOnly>} />
       <Route path="customers/:id" element={<OwnerOnly><CustomerDetail /></OwnerOnly>} />
+      <Route path="follow-up-dashboard" element={<FollowUpDashboard />} />
       <Route path="follow-ups" element={<FollowUpReport />} />
       <Route path="import" element={<OwnerOnly><ImportData /></OwnerOnly>} />
       <Route path="settings" element={<OwnerOnly><SettingsPage /></OwnerOnly>} />

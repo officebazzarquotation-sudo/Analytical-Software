@@ -6,27 +6,24 @@ import { notifications } from "@/services/selectors"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { OwnerAiChat, StaffAiChat } from "@/components/ai/owner-ai-chat"
-import { markUserNotificationsReadApi } from "@/repositories/neon-repository"
 
 const modules = [
   { to: "/", name: "Dashboard", icon: LayoutDashboard },
   { to: "/sales", name: "Sales Analysis", icon: ChartNoAxesColumnIncreasing },
   { to: "/products", name: "Product Analysis", icon: Package },
   { to: "/customers", name: "Customer Analysis", icon: UsersRound },
+  { to: "/follow-up-dashboard", name: "Follow-up Dashboard", icon: LayoutDashboard },
   { to: "/follow-ups", name: "Follow-up Management", icon: PhoneCall },
   { to: "/import", name: "Import Data", icon: UploadCloud },
   { to: "/settings", name: "Settings", icon: Settings2 },
 ]
 
 function NotificationPanel() {
-  const { state, overview, repository, commit, today, authMode } = useDemo()
+  const { state, overview, repository, commit, today } = useDemo()
   const [open, setOpen] = useState(false)
   const [error, setError] = useState("")
-  const personal = state.userNotifications ?? []
-  const personalUnread = personal.filter(n => !n.readAt)
   const items = notifications(state, overview, today)
   const unread = items.filter(item => !state.readNotifications.includes(item.id))
-  const totalUnread = unread.length + personalUnread.length
   const icons = { purchase: PhoneCall, today: CalendarClock, callback: CalendarClock, import: FileSpreadsheet, sales: FileSpreadsheet }
 
   async function markRead(ids: string[]) {
@@ -35,52 +32,20 @@ function NotificationPanel() {
     catch (problem) { setError(messageOf(problem)) }
   }
 
-  async function markAll() {
-    setError("")
-    try {
-      if (authMode === "neon" && personalUnread.length > 0) {
-        await markUserNotificationsReadApi(personalUnread.map(n => n.id))
-        commit({
-          ...state,
-          userNotifications: personal.map(n => ({ ...n, readAt: n.readAt ?? new Date().toISOString() })),
-        })
-      }
-      if (unread.length > 0) commit(await repository.markNotificationsRead(unread.map(item => item.id)))
-    } catch (problem) { setError(messageOf(problem)) }
-  }
-
   return <Popover open={open} onOpenChange={setOpen}>
     <PopoverTrigger asChild>
-      <Button variant="ghost" size="icon" className="notification-trigger" aria-label={"Notifications" + (totalUnread ? ", " + totalUnread + " unread" : "")}>
-        <Bell size={19} />{totalUnread > 0 && <i aria-hidden="true" />}
+      <Button variant="ghost" size="icon" className="notification-trigger" aria-label={"Notifications" + (unread.length ? ", " + unread.length + " unread" : "")}>
+        <Bell size={19} />{unread.length > 0 && <i aria-hidden="true" />}
       </Button>
     </PopoverTrigger>
     <PopoverContent align="end" sideOffset={10} className="notice-popover">
       <div className="notice-heading">
         <strong>Notifications</strong>
-        {totalUnread > 0 && <Button variant="ghost" size="sm" onClick={() => void markAll()}><Check /> Mark all as read</Button>}
+        {unread.length > 0 && <Button variant="ghost" size="sm" onClick={() => void markRead(unread.map(item => item.id))}><Check /> Mark all as read</Button>}
       </div>
       {error && <p role="alert" className="field-error notice-error">{error}</p>}
-      {items.length === 0 && personal.length === 0 && <p className="notice-empty">You’re all caught up.</p>}
+      {items.length === 0 && <p className="notice-empty">You’re all caught up.</p>}
       <ul className="notice-list">
-        {personal.map(n => {
-          const isUnread = !n.readAt
-          return <li key={n.id} className={isUnread ? "unread" : undefined}>
-            <Link to={n.targetUrl || "/follow-ups"} onClick={() => {
-              setOpen(false)
-              if (isUnread) {
-                void markUserNotificationsReadApi([n.id]).then(() => commit({
-                  ...state,
-                  userNotifications: personal.map(x => x.id === n.id ? { ...x, readAt: new Date().toISOString() } : x),
-                })).catch(() => {})
-              }
-            }}>
-              <span className="notice-icon"><Bell size={16} /></span>
-              <span><strong>{n.title}</strong><small>{n.detail}</small></span>
-              {isUnread && <i aria-label="Unread" />}
-            </Link>
-          </li>
-        })}
         {items.map(item => {
           const Icon = icons[item.kind]
           const isUnread = !state.readNotifications.includes(item.id)
@@ -106,8 +71,9 @@ export function Shell() {
   const live = state.mode === "live"
   const modeTitle = authMode === "neon" ? "Neon Cloud" : live ? "Local workspace" : "Demo Mode"
   const modeSub = authMode === "neon" ? "PostgreSQL database" : live ? "Business data" : "Fictional data"
-  const workspaceLinks = isStaff ? modules.filter(m => m.to === "/follow-ups") : modules.slice(0, 5)
-  const manageLinks = isStaff ? [] : modules.slice(5)
+  const workspaceLinks = isStaff ? [] : modules.slice(0, 4)
+  const followUpLinks = modules.slice(4, 6)
+  const manageLinks = isStaff ? [] : modules.slice(6)
   const section = "/" + (pathname.split("/")[1] ?? "")
   const current = modules.find(module => module.to === section)?.name ?? "Page not found"
   const company = state.settings.companyName
@@ -142,7 +108,8 @@ export function Shell() {
         <span className="brand-tooltip" aria-hidden="true">{company}</span>
       </div>
       <nav aria-label="Main navigation" className="side-navigation">
-        <div className="nav-group"><span className="nav-label">Workspace</span>{links(workspaceLinks)}</div>
+        {workspaceLinks.length > 0 && <div className="nav-group"><span className="nav-label">Workspace</span>{links(workspaceLinks)}</div>}
+        <div className="nav-group"><span className="nav-label">Follow-ups</span>{links(followUpLinks)}</div>
         {manageLinks.length > 0 && <div className="nav-group"><span className="nav-label">Manage</span>{links(manageLinks)}</div>}
       </nav>
       <div className="sidebar-bottom">
@@ -163,7 +130,7 @@ export function Shell() {
             aria-controls="primary-sidebar" aria-expanded={mobileOpen} onClick={() => setMobileOpen(!mobileOpen)}><Menu /></Button>
           <span className="topbar-divider" />
           <nav className="breadcrumbs" aria-label="Breadcrumb">
-            <span className="breadcrumb-root">{section === "/import" || section === "/settings" ? "Manage" : "Workspace"}</span><ChevronRight aria-hidden="true" size={13} />
+            <span className="breadcrumb-root">{section === "/import" || section === "/settings" ? "Manage" : section === "/follow-ups" || section === "/follow-up-dashboard" ? "Follow-ups" : "Workspace"}</span><ChevronRight aria-hidden="true" size={13} />
             {section !== pathname && ["/customers", "/products"].includes(section)
               ? <><Link to={section}>{current}</Link><ChevronRight size={13} aria-hidden="true" /><strong>{section === "/products" ? "Product profile" : "Customer profile"}</strong></>
               : <strong>{current}</strong>}
