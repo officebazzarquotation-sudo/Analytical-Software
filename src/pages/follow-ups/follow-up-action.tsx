@@ -95,7 +95,9 @@ export function FollowUpWorkspace({
   const isOwner = authUser?.role !== "staff"
   const isIndividualStaffUser = authUser?.role === "staff" && authUser.id !== "staff" && authUser.email.toLowerCase() !== "staff"
   const staffDirectory = useMemo(
-    () => (state.staffMembers ?? []).filter(m => m.role === "staff" && m.active),
+    () => (state.staffMembers ?? []).filter(
+      m => m.role === "staff" && m.active && m.id !== "staff" && m.email.toLowerCase() !== "staff",
+    ),
     [state.staffMembers],
   )
   const config = useMemo(() => normalizeV2Config(state.followUpV2Config ?? DEFAULT_V2_CONFIG), [state.followUpV2Config])

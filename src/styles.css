@@ -1100,6 +1100,10 @@ textarea.control { height: auto; min-height: 84px; padding: 8px 10px; resize: ve
   background: #152239;
   box-shadow: 0 8px 22px rgba(15, 28, 50, 0.32);
 }
+body:has(.follow-up-drawer) .ai-fab {
+  opacity: 0;
+  pointer-events: none;
+}
 .ai-fab-staff {
   background: linear-gradient(135deg, #0d9488 0%, #059669 100%);
   box-shadow: 0 10px 26px rgba(5, 150, 105, 0.38), 0 2px 6px rgba(15, 28, 50, 0.16);
@@ -1110,6 +1114,10 @@ textarea.control { height: auto; min-height: 84px; padding: 8px 10px; resize: ve
 .ai-fab-staff.ai-fab-open {
   background: #152239;
   box-shadow: 0 8px 22px rgba(15, 28, 50, 0.32);
+}
+body:has(.follow-up-drawer) .ai-fab {
+  opacity: 0;
+  pointer-events: none;
 }
 .ai-chat-panel.ai-chat-staff .ai-chat-header {
   background: linear-gradient(135deg, #0b3b36 0%, #0f5e53 100%);

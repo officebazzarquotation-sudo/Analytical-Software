@@ -43,11 +43,12 @@ export async function loadV3BootstrapSlice(sql: Sql, user: SessionUser): Promise
   const individual = isIndividualStaff(user)
 
   const [staffRows, taskRows, runRows, notifRows, cfgRows] = await Promise.all([
-    isOwner
+    isOwner || isLegacySharedStaff(user)
       ? safeQuery(sql, `
           SELECT id, name, email, role, active, daily_task_target, automation_enabled,
                  availability_status, allocation_recurring, allocation_reactivation, allocation_development
             FROM app_users
+           WHERE role = 'staff' AND id <> 'staff' AND lower(email) <> 'staff'
            ORDER BY created_at ASC
         `)
       : safeQuery(sql, `
