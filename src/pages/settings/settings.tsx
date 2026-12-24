@@ -23,7 +23,8 @@ const settingsSchema = z.object({
 })
 
 export function SettingsPage() {
-  const { state: { settings, invoices, mode }, commit, repository, setPeriod, authMode, authUser } = useDemo()
+  const { state, commit, repository, setPeriod, authMode, authUser } = useDemo()
+  const { settings, invoices, mode } = state
   const [draft, setDraft] = useState(settings)
   const [status, setStatus] = useState("")
   const [error, setError] = useState("")
@@ -54,8 +55,28 @@ export function SettingsPage() {
     try {
       const created = await createUserAccount(newUser)
       setUsers(current => [...current, created])
+      // Immediately reflect new staff account in Follow-up By, filters, and Follow-up Dashboard
+      commit({
+        ...state,
+        staffMembers: [
+          ...(state.staffMembers ?? []).filter(m => m.id !== created.id),
+          {
+            id: created.id,
+            name: created.name,
+            email: created.email,
+            role: created.role,
+            active: created.active,
+            dailyTaskTarget: 0,
+            automationEnabled: false,
+            availabilityStatus: "available",
+            allocationRecurring: null,
+            allocationReactivation: null,
+            allocationDevelopment: null,
+          },
+        ],
+      })
       setNewUser({ name: "", email: "", password: "", role: "staff" })
-      setStatus(`Account created for ${created.name} (${created.role}).`)
+      setStatus(`Account created for ${created.name} (${created.role}). It now appears in Follow-up By.`)
     } catch (problem) { setUserError(messageOf(problem)) }
     finally { setUserBusy(false) }
   }
@@ -65,6 +86,12 @@ export function SettingsPage() {
     try {
       const updated = await updateUserAccount(target.id, { active: !target.active })
       setUsers(current => current.map(item => item.id === updated.id ? updated : item))
+      commit({
+        ...state,
+        staffMembers: (state.staffMembers ?? []).map(m =>
+          m.id === updated.id ? { ...m, active: updated.active, role: updated.role } : m,
+        ),
+      })
     } catch (problem) { setUserError(messageOf(problem)) }
     finally { setUserBusy(false) }
   }

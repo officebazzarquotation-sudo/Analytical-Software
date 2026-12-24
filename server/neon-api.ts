@@ -297,7 +297,13 @@ export async function handleNeonApi(
          RETURNING id, name, email, role, active, created_at::text AS created_at`,
         [id, parsed.data.name, parsed.data.email, parsed.data.role, hashPassword(parsed.data.password)],
       )
-      sendJson(request, response, 201, { user: rows[0] })
+      // Bump sync revision so all browsers & IndexedDB caches immediately reflect the new staff member
+      await sql.query(
+        `INSERT INTO sync_state (id, revision, updated_at) VALUES (1, 2, now())
+         ON CONFLICT (id) DO UPDATE SET revision = sync_state.revision + 1, updated_at = now()`,
+      )
+      const sync = await getSyncState(sql)
+      sendJson(request, response, 201, { user: rows[0], syncRevision: sync.revision })
       return
     }
 
@@ -342,7 +348,12 @@ export async function handleNeonApi(
         `SELECT id, name, email, role, active, created_at::text AS created_at FROM app_users WHERE id = $1`,
         [targetId],
       )
-      sendJson(request, response, 200, { user: updated[0] })
+      await sql.query(
+        `INSERT INTO sync_state (id, revision, updated_at) VALUES (1, 2, now())
+         ON CONFLICT (id) DO UPDATE SET revision = sync_state.revision + 1, updated_at = now()`,
+      )
+      const sync = await getSyncState(sql)
+      sendJson(request, response, 200, { user: updated[0], syncRevision: sync.revision })
       return
     }
 
