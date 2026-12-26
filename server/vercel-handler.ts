@@ -12,5 +12,6 @@ export default async function handler(request: IncomingMessage, response: Server
     databaseUrl: process.env.DATABASE_URL ?? "",
     geminiApiKey: process.env.GEMINI_API_KEY ?? "",
     geminiStaffApiKey: process.env.GEMINI_API_KEY_2 ?? "",
+    geminiStaffFallbackApiKey: process.env.GEMINI_API_KEY_3 ?? "",
   })
 }

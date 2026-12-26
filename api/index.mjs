@@ -23994,7 +23994,35 @@ async function callGemini2(apiKey, model, body, timeoutMs = GEMINI_TIMEOUT_MS2) 
   }
   return res.json();
 }
-async function callGeminiWithFallback2(apiKey, initialModel, body) {
+function isQuotaOrKeyDrainedError(err) {
+  const status = err?.status;
+  if (status === 429 || status === 402 || status === 403) return true;
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /quota|resource_exhausted|rate[\s_-]?limit|tokens?|exhausted|billing|api key not valid/i.test(msg);
+}
+async function callStaffGeminiWithKeyFailover(apiKeys, initialKeyIndex, invoke) {
+  let lastError;
+  for (let idx = initialKeyIndex; idx < apiKeys.length; idx++) {
+    try {
+      const res = await invoke(apiKeys[idx]);
+      return { keyIndex: idx, ...res };
+    } catch (err) {
+      lastError = err;
+      const hasNextKey = idx + 1 < apiKeys.length;
+      if (hasNextKey && (isQuotaOrKeyDrainedError(err) || isRetryableGeminiError2(err))) {
+        console.log("[staff-ai] key-failover", {
+          fromKey: idx + 1,
+          toKey: idx + 2,
+          status: err?.status ?? "error"
+        });
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastError ?? new Error("No available Gemini API key.");
+}
+async function callGeminiWithFallback2(apiKey, initialModel, body, hasFallbackKey = false) {
   const orderedCandidates = [.../* @__PURE__ */ new Set([initialModel, ...DEFAULT_MODELS2])];
   const attempts = [];
   for (const m of orderedCandidates) {
@@ -24011,6 +24039,7 @@ async function callGeminiWithFallback2(apiKey, initialModel, body) {
     } catch (err) {
       lastError = err;
       const status = err.status;
+      if (hasFallbackKey && isQuotaOrKeyDrainedError(err)) throw err;
       if (status === 400 && /^gemini-3/i.test(model) && !/flash-lite/i.test(model)) {
         try {
           const json2 = await callGemini2(apiKey, model, withModelGenerationConfig2(model, body, true), GEMINI_TIMEOUT_MS2);
@@ -24046,7 +24075,7 @@ async function callGeminiWithFallback2(apiKey, initialModel, body) {
   }
   throw lastError ?? new Error("No available Gemini model found.");
 }
-async function runStaffFollowUpAiChat(sql, apiKey, messages) {
+async function runStaffFollowUpAiChat(sql, apiKeyOrKeys, messages) {
   const started = Date.now();
   const lastUserText = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
   if (isRestrictedStaffQuestion(lastUserText)) {
@@ -24057,11 +24086,14 @@ async function runStaffFollowUpAiChat(sql, apiKey, messages) {
       elapsedMs: Date.now() - started
     };
   }
-  if (!apiKey) {
-    throw new Error("GEMINI_API_KEY_2 is not configured on the server.");
+  const apiKeys = [...new Set(
+    (Array.isArray(apiKeyOrKeys) ? apiKeyOrKeys : [apiKeyOrKeys]).map((k) => k.trim()).filter(Boolean)
+  )];
+  if (!apiKeys.length) {
+    throw new Error("GEMINI_API_KEY_2 / GEMINI_API_KEY_3 is not configured on the server.");
   }
   const snapshot = await buildStaffContextSnapshot(sql);
-  console.log("[staff-ai] snapshot", { ms: Date.now() - started });
+  console.log("[staff-ai] snapshot", { ms: Date.now() - started, keysConfigured: apiKeys.length });
   const sources = [{ tool: "snapshot", label: "Follow-up Snapshot" }];
   const systemInstruction = {
     parts: [{
@@ -24077,6 +24109,7 @@ ${snapshot}
     role: m.role === "assistant" ? "model" : "user",
     parts: [{ text: m.content }]
   }));
+  let activeKeyIndex = 0;
   let activeModel = DEFAULT_MODELS2[0];
   let useThinkingConfig = /^gemini-3/i.test(activeModel) && !/flash-lite/i.test(activeModel);
   let finalReply = "";
@@ -24091,7 +24124,12 @@ ${snapshot}
     let responseJson;
     try {
       if (round === 0) {
-        const first = await callGeminiWithFallback2(apiKey, activeModel, payload);
+        const first = await callStaffGeminiWithKeyFailover(
+          apiKeys,
+          activeKeyIndex,
+          (key2) => callGeminiWithFallback2(key2, activeModel, payload, apiKeys.indexOf(key2) + 1 < apiKeys.length)
+        );
+        activeKeyIndex = first.keyIndex;
         activeModel = first.model;
         useThinkingConfig = first.useThinkingConfig;
         responseJson = first.json;
@@ -24099,15 +24137,22 @@ ${snapshot}
         const remaining = Math.max(8e3, OVERALL_DEADLINE_MS2 - (Date.now() - started));
         try {
           responseJson = await callGemini2(
-            apiKey,
+            apiKeys[activeKeyIndex],
             activeModel,
             withModelGenerationConfig2(activeModel, payload, !useThinkingConfig),
             Math.min(GEMINI_TIMEOUT_MS2, remaining)
           );
         } catch (roundErr) {
-          if (!isRetryableGeminiError2(roundErr)) throw roundErr;
-          await new Promise((r) => setTimeout(r, 850));
-          const retry = await callGeminiWithFallback2(apiKey, activeModel, payload);
+          if (!isQuotaOrKeyDrainedError(roundErr) && !isRetryableGeminiError2(roundErr)) throw roundErr;
+          const nextStart = isQuotaOrKeyDrainedError(roundErr) && activeKeyIndex + 1 < apiKeys.length ? activeKeyIndex + 1 : activeKeyIndex;
+          if (nextStart === activeKeyIndex) await new Promise((r) => setTimeout(r, 850));
+          else console.log("[staff-ai] key-failover", { fromKey: activeKeyIndex + 1, toKey: nextStart + 1, status: roundErr?.status ?? "error" });
+          const retry = await callStaffGeminiWithKeyFailover(
+            apiKeys,
+            nextStart,
+            (key2) => callGeminiWithFallback2(key2, activeModel, payload, apiKeys.indexOf(key2) + 1 < apiKeys.length)
+          );
+          activeKeyIndex = retry.keyIndex;
           activeModel = retry.model;
           useThinkingConfig = retry.useThinkingConfig;
           responseJson = retry.json;
@@ -24153,17 +24198,21 @@ ${snapshot}
     contents.push({ role: "user", parts: responseParts });
   }
   if (!finalReply) {
-    const synthesis = await callGemini2(
-      apiKey,
-      activeModel,
-      withModelGenerationConfig2(activeModel, {
-        systemInstruction,
-        contents,
-        generationConfig: { temperature: 0.2, maxOutputTokens: 1536 }
-      }, !useThinkingConfig),
-      15e3
-    );
-    finalReply = synthesis.candidates?.[0]?.content?.parts?.filter((p) => !p.thought && typeof p.text === "string").map((p) => p.text).join("").trim() || "I checked the follow-up records but could not finish the answer. Please try rephrasing your question.";
+    const synthesis = await callStaffGeminiWithKeyFailover(apiKeys, activeKeyIndex, async (key2) => ({
+      model: activeModel,
+      useThinkingConfig,
+      json: await callGemini2(
+        key2,
+        activeModel,
+        withModelGenerationConfig2(activeModel, {
+          systemInstruction,
+          contents,
+          generationConfig: { temperature: 0.2, maxOutputTokens: 1536 }
+        }, !useThinkingConfig),
+        15e3
+      )
+    }));
+    finalReply = synthesis.json.candidates?.[0]?.content?.parts?.filter((p) => !p.thought && typeof p.text === "string").map((p) => p.text).join("").trim() || "I checked the follow-up records but could not finish the answer. Please try rephrasing your question.";
   }
   const dedupedSources = [];
   const seenKeys = /* @__PURE__ */ new Set();
@@ -24376,12 +24425,14 @@ async function handleNeonApi(request, response, rawPath, options) {
         sendJson(request, response, 400, { error: parsed.error.issues[0].message });
         return;
       }
-      const apiKey = (options.geminiStaffApiKey ?? process.env.GEMINI_API_KEY_2 ?? "").trim();
-      if (!apiKey) {
-        sendJson(request, response, 503, { error: "GEMINI_API_KEY_2 is not configured on the server." });
+      const primaryKey = (options.geminiStaffApiKey ?? process.env.GEMINI_API_KEY_2 ?? "").trim();
+      const fallbackKey = (options.geminiStaffFallbackApiKey ?? process.env.GEMINI_API_KEY_3 ?? "").trim();
+      const apiKeys = [...new Set([primaryKey, fallbackKey].filter(Boolean))];
+      if (!apiKeys.length) {
+        sendJson(request, response, 503, { error: "GEMINI_API_KEY_2 / GEMINI_API_KEY_3 is not configured on the server." });
         return;
       }
-      const result = await runStaffFollowUpAiChat(sql, apiKey, parsed.data.messages);
+      const result = await runStaffFollowUpAiChat(sql, apiKeys, parsed.data.messages);
       sendJson(request, response, 200, result);
       return;
     }
@@ -24769,7 +24820,8 @@ async function handler(request, response) {
   await handleNeonApi(request, response, path, {
     databaseUrl: process.env.DATABASE_URL ?? "",
     geminiApiKey: process.env.GEMINI_API_KEY ?? "",
-    geminiStaffApiKey: process.env.GEMINI_API_KEY_2 ?? ""
+    geminiStaffApiKey: process.env.GEMINI_API_KEY_2 ?? "",
+    geminiStaffFallbackApiKey: process.env.GEMINI_API_KEY_3 ?? ""
   });
 }
 export {

@@ -78,6 +78,7 @@ export interface NeonApiOptions {
   databaseUrl: string
   geminiApiKey?: string
   geminiStaffApiKey?: string
+  geminiStaffFallbackApiKey?: string
   readWorkbook?: (base64: string) => Promise<WorkbookSheet[]>
 }
 
@@ -252,7 +253,7 @@ export async function handleNeonApi(
       return
     }
 
-    // Staff-only non-financial Follow-up AI assistant (GEMINI_API_KEY_2)
+    // Staff-only non-financial Follow-up AI assistant (GEMINI_API_KEY_2 with GEMINI_API_KEY_3 failover)
     if (method === "POST" && path === "/ai/staff-chat") {
       if (user.role !== "staff") {
         sendJson(request, response, 403, { error: "Staff access is required for the Follow-up AI Assistant." })
@@ -263,12 +264,14 @@ export async function handleNeonApi(
         sendJson(request, response, 400, { error: parsed.error.issues[0].message })
         return
       }
-      const apiKey = (options.geminiStaffApiKey ?? process.env.GEMINI_API_KEY_2 ?? "").trim()
-      if (!apiKey) {
-        sendJson(request, response, 503, { error: "GEMINI_API_KEY_2 is not configured on the server." })
+      const primaryKey = (options.geminiStaffApiKey ?? process.env.GEMINI_API_KEY_2 ?? "").trim()
+      const fallbackKey = (options.geminiStaffFallbackApiKey ?? process.env.GEMINI_API_KEY_3 ?? "").trim()
+      const apiKeys = [...new Set([primaryKey, fallbackKey].filter(Boolean))]
+      if (!apiKeys.length) {
+        sendJson(request, response, 503, { error: "GEMINI_API_KEY_2 / GEMINI_API_KEY_3 is not configured on the server." })
         return
       }
-      const result = await runStaffFollowUpAiChat(sql, apiKey, parsed.data.messages)
+      const result = await runStaffFollowUpAiChat(sql, apiKeys, parsed.data.messages)
       sendJson(request, response, 200, result)
       return
     }

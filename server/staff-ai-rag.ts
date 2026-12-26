@@ -628,7 +628,46 @@ async function callGemini(apiKey: string, model: string, body: Record<string, un
   return res.json() as Promise<{ candidates?: Array<{ content?: GeminiContent }> }>
 }
 
-async function callGeminiWithFallback(apiKey: string, initialModel: string, body: Record<string, unknown>) {
+function isQuotaOrKeyDrainedError(err: unknown): boolean {
+  const status = (err as { status?: number })?.status
+  if (status === 429 || status === 402 || status === 403) return true
+  const msg = err instanceof Error ? err.message : String(err ?? "")
+  return /quota|resource_exhausted|rate[\s_-]?limit|tokens?|exhausted|billing|api key not valid/i.test(msg)
+}
+
+export async function callStaffGeminiWithKeyFailover(
+  apiKeys: string[],
+  initialKeyIndex: number,
+  invoke: (apiKey: string) => Promise<{ model: string; json: { candidates?: Array<{ content?: GeminiContent }> }; useThinkingConfig: boolean }>,
+): Promise<{
+  keyIndex: number
+  model: string
+  json: { candidates?: Array<{ content?: GeminiContent }> }
+  useThinkingConfig: boolean
+}> {
+  let lastError: unknown
+  for (let idx = initialKeyIndex; idx < apiKeys.length; idx++) {
+    try {
+      const res = await invoke(apiKeys[idx])
+      return { keyIndex: idx, ...res }
+    } catch (err) {
+      lastError = err
+      const hasNextKey = idx + 1 < apiKeys.length
+      if (hasNextKey && (isQuotaOrKeyDrainedError(err) || isRetryableGeminiError(err))) {
+        console.log("[staff-ai] key-failover", {
+          fromKey: idx + 1,
+          toKey: idx + 2,
+          status: (err as { status?: number })?.status ?? "error",
+        })
+        continue
+      }
+      throw err
+    }
+  }
+  throw lastError ?? new Error("No available Gemini API key.")
+}
+
+async function callGeminiWithFallback(apiKey: string, initialModel: string, body: Record<string, unknown>, hasFallbackKey = false) {
   const orderedCandidates = [...new Set([initialModel, ...DEFAULT_MODELS])]
   const attempts: string[] = []
   for (const m of orderedCandidates) {
@@ -646,6 +685,8 @@ async function callGeminiWithFallback(apiKey: string, initialModel: string, body
     } catch (err) {
       lastError = err
       const status = (err as { status?: number }).status
+      // If this key's quota/token is drained and we have GEMINI_API_KEY_3 ready, switch keys immediately!
+      if (hasFallbackKey && isQuotaOrKeyDrainedError(err)) throw err
       if (status === 400 && /^gemini-3/i.test(model) && !/flash-lite/i.test(model)) {
         try {
           const json = await callGemini(apiKey, model, withModelGenerationConfig(model, body, true), GEMINI_TIMEOUT_MS)
@@ -690,7 +731,7 @@ async function callGeminiWithFallback(apiKey: string, initialModel: string, body
 
 export async function runStaffFollowUpAiChat(
   sql: Sql,
-  apiKey: string,
+  apiKeyOrKeys: string | string[],
   messages: AiChatMessage[],
 ): Promise<AiChatResult> {
   const started = Date.now()
@@ -706,12 +747,17 @@ export async function runStaffFollowUpAiChat(
     }
   }
 
-  if (!apiKey) {
-    throw new Error("GEMINI_API_KEY_2 is not configured on the server.")
+  const apiKeys = [...new Set(
+    (Array.isArray(apiKeyOrKeys) ? apiKeyOrKeys : [apiKeyOrKeys])
+      .map(k => k.trim())
+      .filter(Boolean),
+  )]
+  if (!apiKeys.length) {
+    throw new Error("GEMINI_API_KEY_2 / GEMINI_API_KEY_3 is not configured on the server.")
   }
 
   const snapshot = await buildStaffContextSnapshot(sql)
-  console.log("[staff-ai] snapshot", { ms: Date.now() - started })
+  console.log("[staff-ai] snapshot", { ms: Date.now() - started, keysConfigured: apiKeys.length })
   const sources: AiSourceCitation[] = [{ tool: "snapshot", label: "Follow-up Snapshot" }]
 
   const systemInstruction = {
@@ -725,6 +771,7 @@ export async function runStaffFollowUpAiChat(
     parts: [{ text: m.content }],
   }))
 
+  let activeKeyIndex = 0
   let activeModel = DEFAULT_MODELS[0]
   let useThinkingConfig = /^gemini-3/i.test(activeModel) && !/flash-lite/i.test(activeModel)
   let finalReply = ""
@@ -741,7 +788,10 @@ export async function runStaffFollowUpAiChat(
     let responseJson: { candidates?: Array<{ content?: GeminiContent }> }
     try {
       if (round === 0) {
-        const first = await callGeminiWithFallback(apiKey, activeModel, payload)
+        const first = await callStaffGeminiWithKeyFailover(apiKeys, activeKeyIndex, key =>
+          callGeminiWithFallback(key, activeModel, payload, apiKeys.indexOf(key) + 1 < apiKeys.length),
+        )
+        activeKeyIndex = first.keyIndex
         activeModel = first.model
         useThinkingConfig = first.useThinkingConfig
         responseJson = first.json
@@ -749,15 +799,22 @@ export async function runStaffFollowUpAiChat(
         const remaining = Math.max(8_000, OVERALL_DEADLINE_MS - (Date.now() - started))
         try {
           responseJson = await callGemini(
-            apiKey,
+            apiKeys[activeKeyIndex],
             activeModel,
             withModelGenerationConfig(activeModel, payload, !useThinkingConfig),
             Math.min(GEMINI_TIMEOUT_MS, remaining),
           )
         } catch (roundErr) {
-          if (!isRetryableGeminiError(roundErr)) throw roundErr
-          await new Promise(r => setTimeout(r, 850))
-          const retry = await callGeminiWithFallback(apiKey, activeModel, payload)
+          if (!isQuotaOrKeyDrainedError(roundErr) && !isRetryableGeminiError(roundErr)) throw roundErr
+          const nextStart = isQuotaOrKeyDrainedError(roundErr) && activeKeyIndex + 1 < apiKeys.length
+            ? activeKeyIndex + 1
+            : activeKeyIndex
+          if (nextStart === activeKeyIndex) await new Promise(r => setTimeout(r, 850))
+          else console.log("[staff-ai] key-failover", { fromKey: activeKeyIndex + 1, toKey: nextStart + 1, status: (roundErr as { status?: number })?.status ?? "error" })
+          const retry = await callStaffGeminiWithKeyFailover(apiKeys, nextStart, key =>
+            callGeminiWithFallback(key, activeModel, payload, apiKeys.indexOf(key) + 1 < apiKeys.length),
+          )
+          activeKeyIndex = retry.keyIndex
           activeModel = retry.model
           useThinkingConfig = retry.useThinkingConfig
           responseJson = retry.json
@@ -813,17 +870,21 @@ export async function runStaffFollowUpAiChat(
   }
 
   if (!finalReply) {
-    const synthesis = await callGemini(
-      apiKey,
-      activeModel,
-      withModelGenerationConfig(activeModel, {
-        systemInstruction,
-        contents,
-        generationConfig: { temperature: 0.2, maxOutputTokens: 1536 },
-      }, !useThinkingConfig),
-      15_000,
-    )
-    finalReply = synthesis.candidates?.[0]?.content?.parts
+    const synthesis = await callStaffGeminiWithKeyFailover(apiKeys, activeKeyIndex, async key => ({
+      model: activeModel,
+      useThinkingConfig,
+      json: await callGemini(
+        key,
+        activeModel,
+        withModelGenerationConfig(activeModel, {
+          systemInstruction,
+          contents,
+          generationConfig: { temperature: 0.2, maxOutputTokens: 1536 },
+        }, !useThinkingConfig),
+        15_000,
+      ),
+    }))
+    finalReply = synthesis.json.candidates?.[0]?.content?.parts
       ?.filter(p => !p.thought && typeof p.text === "string")
       .map(p => p.text)
       .join("")

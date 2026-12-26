@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { detectStaffFallbackIntent, isRestrictedStaffQuestion } from "../../server/staff-ai-rag"
+import { callStaffGeminiWithKeyFailover, detectStaffFallbackIntent, isRestrictedStaffQuestion } from "../../server/staff-ai-rag"
 
 describe("Staff Follow-up AI non-financial guardrails", () => {
   it("blocks sales, revenue, GST, rate, pricing, and admin queries", () => {
@@ -33,5 +33,31 @@ describe("Staff Follow-up AI non-financial guardrails", () => {
     expect(detectStaffFallbackIntent("Which customers are overdue after the 7-day grace period?")).toEqual({ kind: "overdue_purchases" })
     expect(detectStaffFallbackIntent("follow-up summary")).toEqual({ kind: "overview" })
     expect(detectStaffFallbackIntent("hi")).toBeNull()
+  })
+
+  it("fails over cleanly from GEMINI_API_KEY_2 to GEMINI_API_KEY_3 when quota is drained", async () => {
+    const called: string[] = []
+    const res = await callStaffGeminiWithKeyFailover(["key-2", "key-3"], 0, async key => {
+      called.push(key)
+      if (key === "key-2") {
+        const err = new Error("You exceeded your current quota") as Error & { status?: number }
+        err.status = 429
+        throw err
+      }
+      return { model: "gemini-3.5-flash-lite", useThinkingConfig: false, json: { candidates: [{ content: { role: "model", parts: [{ text: "ok from key-3" }] } }] } }
+    })
+    expect(called).toEqual(["key-2", "key-3"])
+    expect(res.keyIndex).toBe(1)
+    expect(res.json.candidates?.[0]?.content?.parts?.[0]?.text).toBe("ok from key-3")
+  })
+
+  it("does not call GEMINI_API_KEY_3 when GEMINI_API_KEY_2 succeeds", async () => {
+    const called: string[] = []
+    const res = await callStaffGeminiWithKeyFailover(["key-2", "key-3"], 0, async key => {
+      called.push(key)
+      return { model: "gemini-3.5-flash-lite", useThinkingConfig: false, json: { candidates: [] } }
+    })
+    expect(called).toEqual(["key-2"])
+    expect(res.keyIndex).toBe(0)
   })
 })
