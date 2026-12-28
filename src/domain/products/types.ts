@@ -7,6 +7,10 @@ export type PurchasingNature = typeof PURCHASING_NATURES[number]
 export const unclassifiedCategory = { id: "unclassified", name: "Unclassified" } as const
 
 export interface ProductCategory { id: string; name: string }
+export interface ProductRatesInput {
+  standardRatePaise?: number | null
+  mrpPaise?: number | null
+}
 export interface Product {
   id: string
   name: string
@@ -15,6 +19,9 @@ export interface Product {
   nature: PurchasingNature
   unit: string | null
   active: boolean
+  standardRatePaise?: number | null
+  mrpPaise?: number | null
+  rateUpdatedAt?: string | null
 }
 
 export interface InvoiceItem {

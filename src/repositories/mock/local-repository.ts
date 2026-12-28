@@ -126,13 +126,32 @@ export function createLocalRepository(storage: Pick<Storage, "getItem" | "setIte
         ? { ...customer, mobileNumbers: byCustomer.get(customer.id)! } : customer)
       return write({ ...state, imports, customers })
     },
-    async saveProduct(productId, categoryId, nature) {
+    async saveProduct(productId, categoryId, nature, rates) {
       const state = read()
       if (!state.products.some(product => product.id === productId)) throw new Error("Product was not found.")
       if (!(categoryId === unclassifiedCategory.id || state.categories.some(category => category.id === categoryId)) || !PURCHASING_NATURES.includes(nature)) {
         throw new Error("Choose a valid product category and purchasing nature.")
       }
-      return write({ ...state, products: state.products.map(product => product.id === productId ? { ...product, categoryId, nature } : product) })
+      if (rates) {
+        for (const [label, value] of [["Standard rate", rates.standardRatePaise], ["MRP", rates.mrpPaise]] as const) {
+          if (value !== undefined && value !== null && (!Number.isSafeInteger(value) || value < 0)) {
+            throw new Error(`${label} must be a non-negative amount.`)
+          }
+        }
+      }
+      return write({
+        ...state,
+        products: state.products.map(product => product.id === productId ? {
+          ...product,
+          categoryId,
+          nature,
+          ...(rates ? {
+            standardRatePaise: rates.standardRatePaise !== undefined ? rates.standardRatePaise : (product.standardRatePaise ?? null),
+            mrpPaise: rates.mrpPaise !== undefined ? rates.mrpPaise : (product.mrpPaise ?? null),
+            rateUpdatedAt: new Date().toISOString(),
+          } : {}),
+        } : product),
+      })
     },
     async saveSettings(settings) { return write({ ...read(), settings }) },
     async markNotificationsRead(ids) {

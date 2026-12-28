@@ -1,5 +1,5 @@
 import { downloadCsv } from "@/utils/csv"
-import type { ProductTransaction } from "@/services/product-analytics"
+import type { ProductRateSummary, ProductTransaction } from "@/services/product-analytics"
 import type { productReport } from "@/services/product-report"
 import { activityRecommendation, purchaseWindow, type ProductActivityRow } from "./product-activity"
 
@@ -38,5 +38,31 @@ export function exportProductTransactions(rows: ProductTransaction[]) {
     ["Bill Date", "Bill Number", "Customer Name", "Quantity", "Unit", "Rate (INR)", "Product Amount (INR)"],
     ...rows.map(row => [row.date, row.item.invoiceBillNo, row.customer.name, row.item.quantity, row.product.unit ?? "",
       rupees(row.item.ratePaise), rupees(row.item.amountPaise)]),
+  ])
+}
+
+export function exportProductRates(rows: ProductRateSummary[]) {
+  downloadCsv("ob-product-rates.csv", [
+    ["Product Name", "Category", "Unit", "Standard Rate (INR)", "MRP (INR)", "Last Billed Rate (INR)",
+      "Last Billed Date", "Min Rate (INR)", "Max Rate (INR)", "Avg Rate (INR)",
+      "Variance vs Standard (INR)", "Variance vs Standard (%)", "Discount vs MRP (%)",
+      "Verified Lines", "Customers"],
+    ...rows.map(row => [
+      row.product.name,
+      row.category.name,
+      row.product.unit ?? "",
+      rupees(row.standardRatePaise),
+      rupees(row.mrpPaise),
+      rupees(row.latestRatePaise),
+      row.latestDate ?? "",
+      rupees(row.minRatePaise),
+      rupees(row.maxRatePaise),
+      rupees(row.avgRatePaise),
+      rupees(row.varianceVsStandardPaise),
+      row.varianceVsStandardPct === null ? "" : Number(row.varianceVsStandardPct.toFixed(2)),
+      row.discountVsMrpPct === null ? "" : Number(row.discountVsMrpPct.toFixed(2)),
+      row.billedLines,
+      row.customerCount,
+    ]),
   ])
 }

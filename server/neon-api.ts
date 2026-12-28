@@ -628,7 +628,18 @@ export async function handleNeonApi(
         }
         case "saveProduct": {
           if (!requireOwner(user, response, request)) return
-          const patch = await saveProductDb(sql, identifier.parse(args[0]), identifier.parse(args[1]), z.enum(PURCHASING_NATURES).parse(args[2]))
+          const ratesSchema = z.object({
+            standardRatePaise: z.number().int().min(0).max(999_999_999_99).nullable().optional(),
+            mrpPaise: z.number().int().min(0).max(999_999_999_99).nullable().optional(),
+          }).optional()
+          const patch = await saveProductDb(
+            sql,
+            identifier.parse(args[0]),
+            identifier.parse(args[1]),
+            z.enum(PURCHASING_NATURES).parse(args[2]),
+            ratesSchema.parse(args[3]),
+            user.id,
+          )
           sendJson(request, response, 200, { ok: true, patch })
           return
         }

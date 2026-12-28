@@ -3,7 +3,7 @@ import type {
   ImportDeletionPreview, PriorityLevel, ProspectReason, Settings, VerificationStatus,
 } from "../domain/types"
 import type { ImportPreview } from "../services/imports"
-import type { PurchasingNature, ReportType } from "../domain/products/types"
+import type { ProductRatesInput, PurchasingNature, ReportType } from "../domain/products/types"
 import type { WorkbookRepository } from "../services/workbook-types"
 
 export interface MobileEdit { before: string[]; after: string[] }
@@ -39,7 +39,7 @@ export interface DemoRepository {
   getCustomerAuditLog?(customerId: string): Promise<FollowUpAuditEntry[]>
   previewImport(reportType?: ReportType): Promise<ImportPreview>
   confirmImport(reportType?: ReportType, review?: ImportReview): Promise<DemoState>
-  saveProduct(productId: string, categoryId: string, nature: PurchasingNature): Promise<DemoState>
+  saveProduct(productId: string, categoryId: string, nature: PurchasingNature, rates?: ProductRatesInput): Promise<DemoState>
   saveSettings(settings: Settings): Promise<DemoState>
   markNotificationsRead(ids: string[]): Promise<DemoState>
   reset(): Promise<DemoState>

@@ -2,8 +2,8 @@ import type { SyncedState } from "./neon-repository"
 
 const DB_NAME = "ob-analytical-neon-cache"
 const STORE_NAME = "snapshots"
-const KEY = "current-v5"
-const CACHE_SCHEMA_VERSION = 5
+const KEY = "current-v6"
+const CACHE_SCHEMA_VERSION = 6
 
 interface CachedEntry {
   version?: number

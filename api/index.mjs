@@ -21215,7 +21215,7 @@ async function loadBootstrapState(sql, role) {
   ] = await Promise.all([
     loadCustomerRows(sql),
     sql.query(`SELECT id, name FROM product_categories ORDER BY name`),
-    sql.query(`SELECT id, name, normalized_name, category_id, nature, unit, active FROM products ORDER BY name`),
+    sql.query(`SELECT id, name, normalized_name, category_id, nature, unit, active, standard_rate_paise::text AS standard_rate_paise, mrp_paise::text AS mrp_paise, rate_updated_at::text AS rate_updated_at FROM products ORDER BY name`),
     loadFollowUpEvents(sql),
     sql.query(`SELECT report_type, coverage_start::text AS coverage_start, covered_through::text AS covered_through FROM report_coverage`),
     sql.query(`SELECT company_name, financial_year, amount_type, date_format, theme FROM workspace_settings WHERE id = 1`),
@@ -21327,7 +21327,12 @@ async function loadBootstrapState(sql, role) {
       categoryId: row.category_id,
       nature: row.nature,
       unit: row.unit,
-      active: row.active
+      active: row.active,
+      ...isOwner ? {
+        standardRatePaise: row.standard_rate_paise != null ? Number(row.standard_rate_paise) : null,
+        mrpPaise: row.mrp_paise != null ? Number(row.mrp_paise) : null,
+        rateUpdatedAt: row.rate_updated_at ?? null
+      } : {}
     })),
     followUps: followUpRows.map(mapFollowUp),
     imports,
@@ -21429,7 +21434,7 @@ async function loadWorkspaceState(sql, role) {
   ] = await Promise.all([
     loadCustomerRows(sql),
     sql.query(`SELECT id, name FROM product_categories ORDER BY name`),
-    sql.query(`SELECT id, name, normalized_name, category_id, nature, unit, active FROM products ORDER BY name`),
+    sql.query(`SELECT id, name, normalized_name, category_id, nature, unit, active, standard_rate_paise::text AS standard_rate_paise, mrp_paise::text AS mrp_paise, rate_updated_at::text AS rate_updated_at FROM products ORDER BY name`),
     loadFollowUpEvents(sql),
     sql.query(`SELECT report_type, coverage_start::text AS coverage_start, covered_through::text AS covered_through FROM report_coverage`),
     sql.query(`SELECT company_name, financial_year, amount_type, date_format, theme FROM workspace_settings WHERE id = 1`),
@@ -21509,7 +21514,12 @@ async function loadWorkspaceState(sql, role) {
     categoryId: row.category_id,
     nature: row.nature,
     unit: row.unit,
-    active: row.active
+    active: row.active,
+    ...isOwner ? {
+      standardRatePaise: row.standard_rate_paise != null ? Number(row.standard_rate_paise) : null,
+      mrpPaise: row.mrp_paise != null ? Number(row.mrp_paise) : null,
+      rateUpdatedAt: row.rate_updated_at ?? null
+    } : {}
   }));
   const followUps = followUpRows.map(mapFollowUp);
   const coverage = { invoice: "", items: "" };
@@ -21755,7 +21765,12 @@ async function saveFollowUpDb(sql, role, recordedByUserId, customerId, purchaseD
       categoryId: row.category_id,
       nature: row.nature,
       unit: row.unit,
-      active: row.active
+      active: row.active,
+      ...isOwner ? {
+        standardRatePaise: row.standard_rate_paise != null ? Number(row.standard_rate_paise) : null,
+        mrpPaise: row.mrp_paise != null ? Number(row.mrp_paise) : null,
+        rateUpdatedAt: row.rate_updated_at ?? null
+      } : {}
     })),
     followUps: eventRows.map(mapFollowUp),
     invoices: invoiceRows.map((row) => mapInvoice(row, false)),
@@ -22120,9 +22135,13 @@ async function loadCustomerAuditLogDb(sql, customerId) {
   );
   return { entries: rows.map(mapAuditRow) };
 }
-async function saveProductDb(sql, productId, categoryId, nature) {
+async function saveProductDb(sql, productId, categoryId, nature, rates, actorUserId) {
   if (!PURCHASING_NATURES.includes(nature)) throw new Error("Choose a valid purchasing nature.");
-  const products = await sql.query(`SELECT id FROM products WHERE id = $1`, [productId]);
+  const products = await sql.query(
+    `SELECT id, standard_rate_paise::text AS standard_rate_paise, mrp_paise::text AS mrp_paise, rate_updated_at::text AS rate_updated_at
+       FROM products WHERE id = $1`,
+    [productId]
+  );
   if (!products.length) throw new Error("Product was not found.");
   if (categoryId !== unclassifiedCategory.id) {
     const categories = await sql.query(`SELECT id FROM product_categories WHERE id = $1`, [categoryId]);
@@ -22130,13 +22149,42 @@ async function saveProductDb(sql, productId, categoryId, nature) {
   } else {
     await sql.query(`INSERT INTO product_categories (id, name) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING`, [unclassifiedCategory.id, unclassifiedCategory.name]);
   }
-  await sql.query(
-    `UPDATE products SET category_id = $2, nature = $3, updated_at = now() WHERE id = $1`,
-    [productId, categoryId, nature]
-  );
+  const existing = products[0];
+  const hasRates = rates !== void 0;
+  const nextStandard = hasRates && rates.standardRatePaise !== void 0 ? rates.standardRatePaise : existing.standard_rate_paise != null ? Number(existing.standard_rate_paise) : null;
+  const nextMrp = hasRates && rates.mrpPaise !== void 0 ? rates.mrpPaise : existing.mrp_paise != null ? Number(existing.mrp_paise) : null;
+  let rateUpdatedAt = existing.rate_updated_at ?? null;
+  if (hasRates) {
+    for (const [label, value2] of [["Standard rate", nextStandard], ["MRP", nextMrp]]) {
+      if (value2 !== null && (!Number.isSafeInteger(value2) || value2 < 0)) {
+        throw new Error(`${label} must be a non-negative amount.`);
+      }
+    }
+    const updated = await sql.query(
+      `UPDATE products
+          SET category_id = $2, nature = $3,
+              standard_rate_paise = $4, mrp_paise = $5,
+              rate_updated_at = now(), rate_updated_by = $6, updated_at = now()
+        WHERE id = $1
+        RETURNING rate_updated_at::text AS rate_updated_at`,
+      [productId, categoryId, nature, nextStandard, nextMrp, actorUserId ?? null]
+    );
+    rateUpdatedAt = updated[0]?.rate_updated_at ?? (/* @__PURE__ */ new Date()).toISOString();
+  } else {
+    await sql.query(
+      `UPDATE products SET category_id = $2, nature = $3, updated_at = now() WHERE id = $1`,
+      [productId, categoryId, nature]
+    );
+  }
   await bumpSync(sql);
   const sync = await getSyncState(sql);
-  return { syncRevision: sync.revision, productId, categoryId, nature };
+  return {
+    syncRevision: sync.revision,
+    productId,
+    categoryId,
+    nature,
+    ...hasRates ? { standardRatePaise: nextStandard, mrpPaise: nextMrp, rateUpdatedAt } : {}
+  };
 }
 async function saveSettingsDb(sql, settings) {
   await sql.query(
@@ -24779,7 +24827,18 @@ async function handleNeonApi(request, response, rawPath, options) {
         }
         case "saveProduct": {
           if (!requireOwner(user, response, request)) return;
-          const patch = await saveProductDb(sql, identifier.parse(args[0]), identifier.parse(args[1]), external_exports.enum(PURCHASING_NATURES).parse(args[2]));
+          const ratesSchema = external_exports.object({
+            standardRatePaise: external_exports.number().int().min(0).max(99999999999).nullable().optional(),
+            mrpPaise: external_exports.number().int().min(0).max(99999999999).nullable().optional()
+          }).optional();
+          const patch = await saveProductDb(
+            sql,
+            identifier.parse(args[0]),
+            identifier.parse(args[1]),
+            external_exports.enum(PURCHASING_NATURES).parse(args[2]),
+            ratesSchema.parse(args[3]),
+            user.id
+          );
           sendJson(request, response, 200, { ok: true, patch });
           return;
         }

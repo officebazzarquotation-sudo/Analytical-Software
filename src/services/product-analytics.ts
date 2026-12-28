@@ -1,7 +1,8 @@
 import { addDays, subtractMonths } from "../domain/dates"
+import { rateVariance } from "../domain/products/rates"
 import { unclassifiedCategory } from "../domain/products/types"
 import { isRecurring, purchaseActivity, purchaseRules } from "../domain/products/activity"
-import type { FollowUpReason, Product } from "../domain/products/types"
+import type { FollowUpReason, Product, ProductCategory } from "../domain/products/types"
 import type { DemoState } from "../domain/types"
 import { groupBy } from "../utils/group-by"
 
@@ -73,6 +74,102 @@ export function categorySummaries(rows: ProductTransaction[], previous: ProductT
     const totals = productTotals(sold.get(id) ?? [])
     return { ...totals, category: entries[0].category, share: total ? totals.value / total : 0 }
   }).sort((a, b) => b.value - a.value)
+}
+
+export interface ProductRateSummary {
+  product: Product
+  category: ProductCategory
+  standardRatePaise: number | null
+  mrpPaise: number | null
+  billedLines: number
+  customerCount: number
+  totalQuantity: number
+  latestRatePaise: number | null
+  latestDate: string | null
+  latestBillNo: string | null
+  previousRatePaise: number | null
+  minRatePaise: number | null
+  maxRatePaise: number | null
+  avgRatePaise: number | null
+  rateChanged: boolean
+  rateChangePaise: number | null
+  rateChangePct: number | null
+  varianceVsStandardPaise: number | null
+  varianceVsStandardPct: number | null
+  discountVsMrpPct: number | null
+  history: ProductTransaction[]
+}
+
+export function productRateSummaries(
+  masterProducts: Product[],
+  rows: ProductTransaction[],
+  categories: ProductCategory[],
+  includeUnsold = true,
+): ProductRateSummary[] {
+  const categoryMap = new Map(categories.map(category => [category.id, category]))
+  const byProduct = groupBy(rows, row => row.product.id)
+  const productIds = includeUnsold
+    ? masterProducts
+    : masterProducts.filter(product => byProduct.has(product.id))
+
+  return productIds.map(product => {
+    const entries = [...(byProduct.get(product.id) ?? [])].sort((a, b) =>
+      b.date.localeCompare(a.date) ||
+      b.item.invoiceBillNo.localeCompare(a.item.invoiceBillNo) ||
+      b.item.source.row - a.item.source.row,
+    )
+    const pricedEntries = entries.filter(entry => entry.item.ratePaise > 0)
+    const latestEntry = pricedEntries[0] ?? null
+    const previousDifferent = latestEntry
+      ? pricedEntries.find(entry => entry.item.ratePaise !== latestEntry.item.ratePaise) ?? null
+      : null
+    const rates = pricedEntries.map(entry => entry.item.ratePaise)
+    const minRatePaise = rates.length ? Math.min(...rates) : null
+    const maxRatePaise = rates.length ? Math.max(...rates) : null
+    const weightedQty = pricedEntries.reduce((sum, entry) => sum + (entry.item.quantity > 0 ? entry.item.quantity : 0), 0)
+    const weightedAmount = pricedEntries.reduce((sum, entry) => sum + (entry.item.quantity > 0 ? entry.item.amountPaise : 0), 0)
+    const avgRatePaise = pricedEntries.length
+      ? weightedQty > 0
+        ? Math.round(weightedAmount / weightedQty)
+        : Math.round(rates.reduce((sum, rate) => sum + rate, 0) / rates.length)
+      : null
+    const latestRatePaise = latestEntry ? latestEntry.item.ratePaise : null
+    const previousRatePaise = previousDifferent ? previousDifferent.item.ratePaise : null
+    const rateChange = rateVariance(latestRatePaise, previousRatePaise)
+    const standardRatePaise = product.standardRatePaise ?? null
+    const mrpPaise = product.mrpPaise ?? null
+    const vsStandard = rateVariance(latestRatePaise, standardRatePaise)
+    const discountVsMrpPct = mrpPaise != null && mrpPaise > 0 && latestRatePaise != null
+      ? ((mrpPaise - latestRatePaise) / mrpPaise) * 100
+      : null
+    return {
+      product,
+      category: categoryMap.get(product.categoryId) ?? unclassifiedCategory,
+      standardRatePaise,
+      mrpPaise,
+      billedLines: entries.length,
+      customerCount: new Set(entries.map(entry => entry.customer.id)).size,
+      totalQuantity: entries.reduce((sum, entry) => sum + entry.item.quantity, 0),
+      latestRatePaise,
+      latestDate: latestEntry ? latestEntry.date : null,
+      latestBillNo: latestEntry ? latestEntry.item.invoiceBillNo : null,
+      previousRatePaise,
+      minRatePaise,
+      maxRatePaise,
+      avgRatePaise,
+      rateChanged: minRatePaise !== null && maxRatePaise !== null && minRatePaise !== maxRatePaise,
+      rateChangePaise: rateChange.differencePaise,
+      rateChangePct: rateChange.percentage,
+      varianceVsStandardPaise: vsStandard.differencePaise,
+      varianceVsStandardPct: vsStandard.percentage,
+      discountVsMrpPct,
+      history: entries,
+    }
+  }).sort((a, b) =>
+    Number(b.billedLines > 0) - Number(a.billedLines > 0) ||
+    Number(b.standardRatePaise !== null || b.mrpPaise !== null) - Number(a.standardRatePaise !== null || a.mrpPaise !== null) ||
+    a.product.name.localeCompare(b.product.name),
+  )
 }
 
 export function customerPurchaseActivity(rows: ProductTransaction[], coverage: string, today: string) {

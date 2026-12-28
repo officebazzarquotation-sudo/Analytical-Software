@@ -13,18 +13,19 @@ import { defaultPeriod } from "@/domain/dates"
 import { inr } from "@/domain/financial/invoices"
 import { PURCHASING_NATURES, unclassifiedCategory } from "@/domain/products/types"
 import { purchaseRules } from "@/domain/products/activity"
-import { productFilters, productTotals, productTransactions } from "@/services/product-analytics"
+import { productFilters, productRateSummaries, productTotals, productTransactions } from "@/services/product-analytics"
 import { itemCoverage, productMonths, productReport, type ProductComparison } from "@/services/product-report"
 import { groupBy } from "@/utils/group-by"
 import { amountLabel, comparisonColumns, ProductSalesTable } from "./product-components"
 import { RankedList, productUrl } from "./product-links"
 import { isUnclassified, ProductMaster } from "./product-master"
+import { ProductRatesView, RATE_FILTERS, type RateFilter } from "./product-rates"
 import { activityStatuses, ProductActivityTable, timingAvailable } from "./product-activity"
-import { exportProductActivity, exportProductReport } from "./product-export"
+import { exportProductActivity, exportProductRates, exportProductReport } from "./product-export"
 
 const views = [
   ["overview", "Overview"], ["products", "Product-wise Analysis"], ["categories", "Category-wise Analysis"],
-  ["activity", "Purchase Activity"], ["master", "Product Master"],
+  ["activity", "Purchase Activity"], ["master", "Product Master"], ["rates", "Product Rate"],
 ] as const
 
 type CategoryRow = ReturnType<typeof productReport>["categories"][number]
@@ -41,6 +42,7 @@ export function ProductAnalysis() {
   const activityFilter = params.get("activity") ?? ""
   const scope = params.get("scope") === "Category" ? "Category" : "Product"
   const unclassified = params.get("unclassified") === "yes"
+  const rateFilter = (RATE_FILTERS.find(([id]) => id === params.get("rateStatus"))?.[0] ?? "") as RateFilter
   const mode: ProductComparison = params.get("compare") === "previous" ? "previous" : params.get("compare") === "year" ? "year" : "none"
   const periodTab = tab !== "master" && tab !== "activity"
   const comparisonTab = tab === "products" || tab === "categories"
@@ -117,14 +119,27 @@ export function ProductAnalysis() {
     (category === unclassifiedCategory.id ? !state.categories.some(group => group.id === row.categoryId && group.id !== category) : row.categoryId === category)) &&
     (!nature || nature === row.nature) && (!unclassified || isUnclassified(row, state.categories)) &&
     row.normalizedName.includes(product.trim().toLowerCase()))
+  const allRates = tab === "rates" ? productRateSummaries(master, current, categories, !customer.trim()) : []
+  const rateRows = allRates.filter(row => {
+    if (rateFilter === "billed") return row.latestRatePaise !== null
+    if (rateFilter === "configured") return row.standardRatePaise !== null || row.mrpPaise !== null
+    if (rateFilter === "missing") return row.standardRatePaise === null
+    if (rateFilter === "below") return row.varianceVsStandardPaise !== null && row.varianceVsStandardPaise < 0
+    if (rateFilter === "changed") return row.rateChanged
+    return true
+  })
 
   const description = "Analyse product performance, customer purchasing patterns and repeat purchase opportunities."
   const comparisonNote = compare ? "Comparisons require complete item coverage in both periods. N/A indicates an unavailable value." : undefined
 
   return <div className="product-page">
     <PageHeader title="Product Analysis" description={description}
-      actions={(comparisonTab || tab === "activity") && <Button disabled={tab === "activity" ? !activities.length : !report[tab].length}
-        onClick={() => tab === "activity" ? exportProductActivity(activities) : exportProductReport(report, tab, compare)}><Download /> Export CSV</Button>} />
+      actions={(comparisonTab || tab === "activity" || tab === "rates") && (
+        <Button disabled={tab === "activity" ? !activities.length : tab === "rates" ? !rateRows.length : !report[tab].length}
+          onClick={() => tab === "activity" ? exportProductActivity(activities) : tab === "rates" ? exportProductRates(rateRows) : exportProductReport(report, tab, compare)}>
+          <Download /> Export CSV
+        </Button>
+      )} />
     <Tabs value={tab} onValueChange={value => setFilter("tab", value)}>
       <div className="tabs-heading panel analytics-tabs"><TabsList variant="line" aria-label="Product views">
         {views.map(([id, label]) => <TabsTrigger key={id} value={id}>{label}</TabsTrigger>)}
@@ -148,6 +163,9 @@ export function ProductAnalysis() {
           {tab === "master" && <Field label="Classification"><Select value={unclassified ? "yes" : ""} onChange={event => setFilter("unclassified", event.target.value)}>
             <option value="">All classifications</option><option value="yes">Needs classification</option>
           </Select></Field>}
+          {tab === "rates" && <Field label="Rate status"><Select value={rateFilter} onChange={event => setFilter("rateStatus", event.target.value)}>
+            {RATE_FILTERS.map(([id, label]) => <option key={id || "all"} value={id}>{label}</option>)}
+          </Select></Field>}
           {tab === "activity" && <>
             <Field label="Purchase level"><Select value={scope} onChange={event => setFilter("scope", event.target.value)}>
               <option value="Product">Product Level</option><option value="Category">Category Level</option>
@@ -167,7 +185,7 @@ export function ProductAnalysis() {
         {coverage.missing.some(row => row.source.billDate >= range.from && row.source.billDate <= range.to) &&
           "Some invoices have no verified item details."}
       </p>}
-      {periodTab && <div className="metric-grid product-metrics">{metrics.map(([label, result, Icon]) =>
+      {periodTab && tab !== "rates" && <div className="metric-grid product-metrics">{metrics.map(([label, result, Icon]) =>
         <section className="metric" key={label}><div className="metric-head"><h2>{label}</h2>
           <span className="metric-icon tone-blue"><Icon size={16} /></span></div><strong className="metric-number">{unknown ? "—" : result}</strong></section>)}</div>}
 
@@ -230,6 +248,7 @@ export function ProductAnalysis() {
         </Panel>
       </TabsContent>
       <TabsContent value="master"><Panel title="Product master"><ProductMaster products={master} /></Panel></TabsContent>
+      <TabsContent value="rates"><ProductRatesView rows={rateRows} allRows={allRates} customerFilter={customer} /></TabsContent>
     </Tabs>
   </div>
 }

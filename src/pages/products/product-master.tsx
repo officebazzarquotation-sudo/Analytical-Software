@@ -5,6 +5,8 @@ import { Field, Select, Status } from "@/components/common"
 import { DataTable } from "@/components/tables/data-table"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { inr } from "@/domain/financial/invoices"
+import { formatPaiseInput, parseRupeesToPaise } from "@/domain/products/rates"
 import { PURCHASING_NATURES, unclassifiedCategory } from "@/domain/products/types"
 import type { Product, PurchasingNature } from "@/domain/products/types"
 import { Link } from "react-router-dom"
@@ -18,10 +20,20 @@ export function isUnclassified(product: Product, categories: { id: string }[]) {
 export function ProductMaster({ products }: { products: Product[] }) {
   const { state, repository, commit } = useDemo()
   const [editing, setEditing] = useState<Product>()
+  const [standardRate, setStandardRate] = useState("")
+  const [mrpRate, setMrpRate] = useState("")
   const [feedback, setFeedback] = useState("")
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
   const categoryName = (id: string) => state.categories.find(category => category.id === id)?.name ?? unclassifiedCategory.name
+
+  function openEditor(product: Product) {
+    setEditing(product)
+    setStandardRate(formatPaiseInput(product.standardRatePaise))
+    setMrpRate(formatPaiseInput(product.mrpPaise))
+    setFeedback("")
+    setError("")
+  }
 
   const columns: ColumnDef<Product>[] = [
     { header: "Product Name", accessorKey: "name", cell: ({ row }) =>
@@ -29,18 +41,24 @@ export function ProductMaster({ products }: { products: Product[] }) {
     { header: "Category", accessorFn: product => categoryName(product.categoryId) },
     { header: "Purchasing Nature", accessorKey: "nature" },
     { header: "Unit", accessorKey: "unit", cell: ({ row }) => row.original.unit ?? "Unknown" },
+    { header: "Standard Rate", accessorFn: product => product.standardRatePaise ?? -1,
+      cell: ({ row }) => row.original.standardRatePaise != null ? inr(row.original.standardRatePaise) : "—" },
+    { header: "MRP", accessorFn: product => product.mrpPaise ?? -1,
+      cell: ({ row }) => row.original.mrpPaise != null ? inr(row.original.mrpPaise) : "—" },
     { header: "Classification Status", accessorFn: product => isUnclassified(product, state.categories) ? "Needs classification" : "Classified",
       cell: ({ getValue }) => <Status>{String(getValue())}</Status> },
     { header: "Action", id: "edit", cell: ({ row }) => <Button size="sm" variant="outline"
-      onClick={() => { setEditing(row.original); setFeedback(""); setError("") }}>Edit<span className="sr-only"> {row.original.name}</span></Button> },
+      onClick={() => openEditor(row.original)}>Edit<span className="sr-only"> {row.original.name}</span></Button> },
   ]
 
   async function save(product: Product) {
     setBusy(true)
     setError("")
     try {
+      const standardRatePaise = parseRupeesToPaise(standardRate, "Standard rate")
+      const mrpPaise = parseRupeesToPaise(mrpRate, "MRP")
       const category = state.categories.some(category => category.id === product.categoryId) ? product.categoryId : unclassifiedCategory.id
-      commit(await repository.saveProduct(product.id, category, product.nature))
+      commit(await repository.saveProduct(product.id, category, product.nature, { standardRatePaise, mrpPaise }))
       setFeedback(product.name + " updated.")
       setEditing(undefined)
     } catch (problem) { setError(messageOf(problem)) }
@@ -53,7 +71,7 @@ export function ProductMaster({ products }: { products: Product[] }) {
     <Dialog open={Boolean(editing)} onOpenChange={open => { if (!open && !busy) setEditing(undefined) }}>
       {editing && <DialogContent>
         <DialogHeader><DialogTitle>Edit {editing.name}</DialogTitle>
-          <DialogDescription>Set the product category and how customers typically purchase this item.</DialogDescription></DialogHeader>
+          <DialogDescription>Set the product category, purchasing nature, standard selling rate and MRP.</DialogDescription></DialogHeader>
         <form className="form-grid" onSubmit={event => { event.preventDefault(); void save(editing) }}>
           <Field label="Product name"><input className="control" value={editing.name} readOnly /></Field>
           {editing.unit && <Field label="Verified unit"><input className="control" value={editing.unit} readOnly /></Field>}
@@ -64,6 +82,10 @@ export function ProductMaster({ products }: { products: Product[] }) {
           <Field label="Purchasing nature"><Select value={editing.nature} onChange={event => setEditing({ ...editing, nature: event.target.value as PurchasingNature })}>
             {PURCHASING_NATURES.map(nature => <option key={nature}>{nature}</option>)}
           </Select></Field>
+          <Field label="Standard rate (₹)"><input className="control" inputMode="decimal" placeholder="Leave blank if not set"
+            value={standardRate} onChange={event => setStandardRate(event.target.value)} /></Field>
+          <Field label="MRP (₹)"><input className="control" inputMode="decimal" placeholder="Leave blank if not set"
+            value={mrpRate} onChange={event => setMrpRate(event.target.value)} /></Field>
           {error && <p className="feedback error" role="alert">{error}</p>}
           <div className="inline-actions">
             <Button variant="outline" type="button" disabled={busy} onClick={() => setEditing(undefined)}>Cancel</Button>

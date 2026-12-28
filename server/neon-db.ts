@@ -268,7 +268,7 @@ export async function loadBootstrapState(sql: Sql, role: UserRole) {
   ] = await Promise.all([
     loadCustomerRows(sql),
     sql.query(`SELECT id, name FROM product_categories ORDER BY name`),
-    sql.query(`SELECT id, name, normalized_name, category_id, nature, unit, active FROM products ORDER BY name`),
+    sql.query(`SELECT id, name, normalized_name, category_id, nature, unit, active, standard_rate_paise::text AS standard_rate_paise, mrp_paise::text AS mrp_paise, rate_updated_at::text AS rate_updated_at FROM products ORDER BY name`),
     loadFollowUpEvents(sql),
     sql.query(`SELECT report_type, coverage_start::text AS coverage_start, covered_through::text AS covered_through FROM report_coverage`),
     sql.query(`SELECT company_name, financial_year, amount_type, date_format, theme FROM workspace_settings WHERE id = 1`),
@@ -401,10 +401,16 @@ export async function loadBootstrapState(sql: Sql, role: UserRole) {
     categories: (categoryRows as Array<{ id: string; name: string }>).map(row => ({ id: row.id, name: row.name })),
     products: (productRows as Array<{
       id: string; name: string; normalized_name: string; category_id: string;
-      nature: PurchasingNature; unit: string | null; active: boolean
+      nature: PurchasingNature; unit: string | null; active: boolean;
+      standard_rate_paise?: string | null; mrp_paise?: string | null; rate_updated_at?: string | null
     }>).map(row => ({
       id: row.id, name: row.name, normalizedName: row.normalized_name, categoryId: row.category_id,
       nature: row.nature, unit: row.unit, active: row.active,
+      ...(isOwner ? {
+        standardRatePaise: row.standard_rate_paise != null ? Number(row.standard_rate_paise) : null,
+        mrpPaise: row.mrp_paise != null ? Number(row.mrp_paise) : null,
+        rateUpdatedAt: row.rate_updated_at ?? null,
+      } : {}),
     })),
     followUps: (followUpRows as Parameters<typeof mapFollowUp>[0][]).map(mapFollowUp),
     imports,
@@ -517,7 +523,7 @@ export async function loadWorkspaceState(sql: Sql, role: UserRole): Promise<Demo
   ] = await Promise.all([
     loadCustomerRows(sql),
     sql.query(`SELECT id, name FROM product_categories ORDER BY name`),
-    sql.query(`SELECT id, name, normalized_name, category_id, nature, unit, active FROM products ORDER BY name`),
+    sql.query(`SELECT id, name, normalized_name, category_id, nature, unit, active, standard_rate_paise::text AS standard_rate_paise, mrp_paise::text AS mrp_paise, rate_updated_at::text AS rate_updated_at FROM products ORDER BY name`),
     loadFollowUpEvents(sql),
     sql.query(`SELECT report_type, coverage_start::text AS coverage_start, covered_through::text AS covered_through FROM report_coverage`),
     sql.query(`SELECT company_name, financial_year, amount_type, date_format, theme FROM workspace_settings WHERE id = 1`),
@@ -603,7 +609,8 @@ export async function loadWorkspaceState(sql: Sql, role: UserRole): Promise<Demo
 
   const products: Product[] = (productRows as Array<{
     id: string; name: string; normalized_name: string; category_id: string;
-    nature: PurchasingNature; unit: string | null; active: boolean
+    nature: PurchasingNature; unit: string | null; active: boolean;
+    standard_rate_paise?: string | null; mrp_paise?: string | null; rate_updated_at?: string | null
   }>).map(row => ({
     id: row.id,
     name: row.name,
@@ -612,6 +619,11 @@ export async function loadWorkspaceState(sql: Sql, role: UserRole): Promise<Demo
     nature: row.nature,
     unit: row.unit,
     active: row.active,
+    ...(isOwner ? {
+      standardRatePaise: row.standard_rate_paise != null ? Number(row.standard_rate_paise) : null,
+      mrpPaise: row.mrp_paise != null ? Number(row.mrp_paise) : null,
+      rateUpdatedAt: row.rate_updated_at ?? null,
+    } : {}),
   }))
 
   const followUps: FollowUpEvent[] = (followUpRows as Parameters<typeof mapFollowUp>[0][]).map(mapFollowUp)
@@ -922,10 +934,16 @@ export async function saveFollowUpDb(
     categories: (categoryRows as Array<{ id: string; name: string }>).map(row => ({ id: row.id, name: row.name })),
     products: (productRows as Array<{
       id: string; name: string; normalized_name: string; category_id: string;
-      nature: PurchasingNature; unit: string | null; active: boolean
+      nature: PurchasingNature; unit: string | null; active: boolean;
+      standard_rate_paise?: string | null; mrp_paise?: string | null; rate_updated_at?: string | null
     }>).map(row => ({
       id: row.id, name: row.name, normalizedName: row.normalized_name, categoryId: row.category_id,
       nature: row.nature, unit: row.unit, active: row.active,
+      ...(isOwner ? {
+        standardRatePaise: row.standard_rate_paise != null ? Number(row.standard_rate_paise) : null,
+        mrpPaise: row.mrp_paise != null ? Number(row.mrp_paise) : null,
+        rateUpdatedAt: row.rate_updated_at ?? null,
+      } : {}),
     })),
     followUps: eventRows.map(mapFollowUp),
     invoices: (invoiceRows as Record<string, unknown>[]).map(row => mapInvoice(row, false)),
@@ -1385,9 +1403,20 @@ export async function loadCustomerAuditLogDb(sql: Sql, customerId: string) {
   return { entries: rows.map(mapAuditRow) }
 }
 
-export async function saveProductDb(sql: Sql, productId: string, categoryId: string, nature: PurchasingNature) {
+export async function saveProductDb(
+  sql: Sql,
+  productId: string,
+  categoryId: string,
+  nature: PurchasingNature,
+  rates?: { standardRatePaise?: number | null; mrpPaise?: number | null },
+  actorUserId?: string,
+) {
   if (!PURCHASING_NATURES.includes(nature)) throw new Error("Choose a valid purchasing nature.")
-  const products = await sql.query(`SELECT id FROM products WHERE id = $1`, [productId])
+  const products = await sql.query(
+    `SELECT id, standard_rate_paise::text AS standard_rate_paise, mrp_paise::text AS mrp_paise, rate_updated_at::text AS rate_updated_at
+       FROM products WHERE id = $1`,
+    [productId],
+  )
   if (!products.length) throw new Error("Product was not found.")
   if (categoryId !== unclassifiedCategory.id) {
     const categories = await sql.query(`SELECT id FROM product_categories WHERE id = $1`, [categoryId])
@@ -1395,13 +1424,46 @@ export async function saveProductDb(sql: Sql, productId: string, categoryId: str
   } else {
     await sql.query(`INSERT INTO product_categories (id, name) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING`, [unclassifiedCategory.id, unclassifiedCategory.name])
   }
-  await sql.query(
-    `UPDATE products SET category_id = $2, nature = $3, updated_at = now() WHERE id = $1`,
-    [productId, categoryId, nature],
-  )
+  const existing = products[0] as { standard_rate_paise: string | null; mrp_paise: string | null; rate_updated_at: string | null }
+  const hasRates = rates !== undefined
+  const nextStandard = hasRates && rates.standardRatePaise !== undefined
+    ? rates.standardRatePaise
+    : (existing.standard_rate_paise != null ? Number(existing.standard_rate_paise) : null)
+  const nextMrp = hasRates && rates.mrpPaise !== undefined
+    ? rates.mrpPaise
+    : (existing.mrp_paise != null ? Number(existing.mrp_paise) : null)
+  let rateUpdatedAt: string | null = existing.rate_updated_at ?? null
+  if (hasRates) {
+    for (const [label, value] of [["Standard rate", nextStandard], ["MRP", nextMrp]] as const) {
+      if (value !== null && (!Number.isSafeInteger(value) || value < 0)) {
+        throw new Error(`${label} must be a non-negative amount.`)
+      }
+    }
+    const updated = await sql.query(
+      `UPDATE products
+          SET category_id = $2, nature = $3,
+              standard_rate_paise = $4, mrp_paise = $5,
+              rate_updated_at = now(), rate_updated_by = $6, updated_at = now()
+        WHERE id = $1
+        RETURNING rate_updated_at::text AS rate_updated_at`,
+      [productId, categoryId, nature, nextStandard, nextMrp, actorUserId ?? null],
+    )
+    rateUpdatedAt = (updated[0] as { rate_updated_at?: string | null } | undefined)?.rate_updated_at ?? new Date().toISOString()
+  } else {
+    await sql.query(
+      `UPDATE products SET category_id = $2, nature = $3, updated_at = now() WHERE id = $1`,
+      [productId, categoryId, nature],
+    )
+  }
   await bumpSync(sql)
   const sync = await getSyncState(sql)
-  return { syncRevision: sync.revision, productId, categoryId, nature }
+  return {
+    syncRevision: sync.revision,
+    productId,
+    categoryId,
+    nature,
+    ...(hasRates ? { standardRatePaise: nextStandard, mrpPaise: nextMrp, rateUpdatedAt } : {}),
+  }
 }
 
 export async function saveSettingsDb(sql: Sql, settings: Settings) {

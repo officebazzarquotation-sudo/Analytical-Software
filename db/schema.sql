@@ -77,10 +77,21 @@ CREATE TABLE IF NOT EXISTS products (
     'Unclassified'
   )),
   unit text,
+  standard_rate_paise bigint CHECK (standard_rate_paise IS NULL OR standard_rate_paise >= 0),
+  mrp_paise bigint CHECK (mrp_paise IS NULL OR mrp_paise >= 0),
+  rate_updated_at timestamptz,
+  rate_updated_by text REFERENCES app_users (id) ON DELETE SET NULL,
   active boolean NOT NULL DEFAULT true,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- Additive upgrade for existing deployments
+ALTER TABLE products
+  ADD COLUMN IF NOT EXISTS standard_rate_paise bigint CHECK (standard_rate_paise IS NULL OR standard_rate_paise >= 0),
+  ADD COLUMN IF NOT EXISTS mrp_paise bigint CHECK (mrp_paise IS NULL OR mrp_paise >= 0),
+  ADD COLUMN IF NOT EXISTS rate_updated_at timestamptz,
+  ADD COLUMN IF NOT EXISTS rate_updated_by text REFERENCES app_users (id) ON DELETE SET NULL;
 
 CREATE INDEX IF NOT EXISTS idx_products_category_id ON products (category_id);
 CREATE INDEX IF NOT EXISTS idx_products_normalized_name ON products (normalized_name);

@@ -137,6 +137,8 @@ export function ProductDetail() {
           <div><dt>Product sales value</dt><dd>{unknown ? "—" : inr(totals.value)}</dd></div>
           <div><dt>Unique purchasing customers</dt><dd>{unknown ? "—" : totals.customers}</dd></div>
           <div><dt>Purchase occasions</dt><dd>{unknown ? "—" : totals.occasions}</dd></div>
+          {product.standardRatePaise != null && <div><dt>Standard rate</dt><dd>{inr(product.standardRatePaise)}</dd></div>}
+          {product.mrpPaise != null && <div><dt>MRP</dt><dd>{inr(product.mrpPaise)}</dd></div>}
         </dl>
       </Panel>
       <TabsContent value="overview">

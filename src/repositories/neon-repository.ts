@@ -260,12 +260,30 @@ export const neonRepository: DemoRepository = {
     return res.entries
   },
   saveProduct: async (...args) => {
-    const res = await workspaceCall<{ ok: true; patch: { syncRevision: string; productId: string; categoryId: string; nature: PurchasingNature } }>("saveProduct", args)
-    const { syncRevision, productId, categoryId, nature } = res.patch
+    const res = await workspaceCall<{
+      ok: true
+      patch: {
+        syncRevision: string
+        productId: string
+        categoryId: string
+        nature: PurchasingNature
+        standardRatePaise?: number | null
+        mrpPaise?: number | null
+        rateUpdatedAt?: string | null
+      }
+    }>("saveProduct", args)
+    const { syncRevision, productId, categoryId, nature, standardRatePaise, mrpPaise, rateUpdatedAt } = res.patch
     return applyPatch(current => ({
       ...current,
       syncRevision,
-      products: current.products.map(p => p.id === productId ? { ...p, categoryId, nature } : p),
+      products: current.products.map(p => p.id === productId ? {
+        ...p,
+        categoryId,
+        nature,
+        ...(standardRatePaise !== undefined ? { standardRatePaise } : {}),
+        ...(mrpPaise !== undefined ? { mrpPaise } : {}),
+        ...(rateUpdatedAt !== undefined ? { rateUpdatedAt } : {}),
+      } : p),
     }))
   },
   saveSettings: async (...args) => {
