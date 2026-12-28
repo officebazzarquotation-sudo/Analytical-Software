@@ -9,6 +9,7 @@ const SalesReport = lazy(() => import("@/pages/sales/sales-report").then(module 
 const Customers = lazy(() => import("@/pages/customers/customers").then(module => ({ default: module.Customers })))
 const Products = lazy(() => import("@/pages/products/product-analysis").then(module => ({ default: module.ProductAnalysis })))
 const ProductDetail = lazy(() => import("@/pages/products/product-detail").then(module => ({ default: module.ProductDetail })))
+const StaffProductRates = lazy(() => import("@/pages/products/staff-product-rates").then(module => ({ default: module.StaffProductRatesPage })))
 const CustomerDetail = lazy(() => import("@/pages/customers/customer-detail").then(module => ({ default: module.CustomerDetail })))
 const FollowUpDashboard = lazy(() => import("@/pages/follow-ups/follow-up-dashboard").then(module => ({ default: module.FollowUpDashboard })))
 const FollowUpReport = lazy(() => import("@/pages/follow-ups/follow-up-report").then(module => ({ default: module.FollowUpReport })))
@@ -39,6 +40,7 @@ export function App() {
       <Route path="customers/:id" element={<OwnerOnly><CustomerDetail /></OwnerOnly>} />
       <Route path="follow-up-dashboard" element={<FollowUpDashboard />} />
       <Route path="follow-ups" element={<FollowUpReport />} />
+      <Route path="product-rates" element={<StaffProductRates />} />
       <Route path="import" element={<OwnerOnly><ImportData /></OwnerOnly>} />
       <Route path="settings" element={<OwnerOnly><SettingsPage /></OwnerOnly>} />
       <Route path="*" element={<>

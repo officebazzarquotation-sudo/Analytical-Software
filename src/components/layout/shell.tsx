@@ -1,5 +1,5 @@
 import { Suspense, useEffect, useState } from "react"
-import { BarChart3, Bell, CalendarClock, ChartNoAxesColumnIncreasing, Check, ChevronRight, Database, FileSpreadsheet, LayoutDashboard, LogOut, Menu, Package, PanelLeftClose, PanelLeftOpen, PhoneCall, Settings2, UploadCloud, UsersRound } from "lucide-react"
+import { BadgeIndianRupee, BarChart3, Bell, CalendarClock, ChartNoAxesColumnIncreasing, Check, ChevronRight, Database, FileSpreadsheet, LayoutDashboard, LogOut, Menu, Package, PanelLeftClose, PanelLeftOpen, PhoneCall, Settings2, UploadCloud, UsersRound } from "lucide-react"
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom"
 import { messageOf, useDemo } from "@/app/demo-provider"
 import { notifications } from "@/services/selectors"
@@ -14,6 +14,7 @@ const modules = [
   { to: "/customers", name: "Customer Analysis", icon: UsersRound },
   { to: "/follow-up-dashboard", name: "Follow-up Dashboard", icon: LayoutDashboard },
   { to: "/follow-ups", name: "Follow-up Management", icon: PhoneCall },
+  { to: "/product-rates", name: "Product Rates", icon: BadgeIndianRupee },
   { to: "/import", name: "Import Data", icon: UploadCloud },
   { to: "/settings", name: "Settings", icon: Settings2 },
 ]
@@ -73,7 +74,8 @@ export function Shell() {
   const modeSub = authMode === "neon" ? "PostgreSQL database" : live ? "Business data" : "Fictional data"
   const workspaceLinks = isStaff ? [] : modules.slice(0, 4)
   const followUpLinks = modules.slice(4, 6)
-  const manageLinks = isStaff ? [] : modules.slice(6)
+  const staffRateLinks = isStaff ? modules.slice(6, 7) : []
+  const manageLinks = isStaff ? [] : modules.slice(7)
   const section = "/" + (pathname.split("/")[1] ?? "")
   const current = modules.find(module => module.to === section)?.name ?? "Page not found"
   const company = state.settings.companyName
@@ -110,6 +112,7 @@ export function Shell() {
       <nav aria-label="Main navigation" className="side-navigation">
         {workspaceLinks.length > 0 && <div className="nav-group"><span className="nav-label">Workspace</span>{links(workspaceLinks)}</div>}
         <div className="nav-group"><span className="nav-label">Follow-ups</span>{links(followUpLinks)}</div>
+        {staffRateLinks.length > 0 && <div className="nav-group"><span className="nav-label">Reference</span>{links(staffRateLinks)}</div>}
         {manageLinks.length > 0 && <div className="nav-group"><span className="nav-label">Manage</span>{links(manageLinks)}</div>}
       </nav>
       <div className="sidebar-bottom">
@@ -130,7 +133,7 @@ export function Shell() {
             aria-controls="primary-sidebar" aria-expanded={mobileOpen} onClick={() => setMobileOpen(!mobileOpen)}><Menu /></Button>
           <span className="topbar-divider" />
           <nav className="breadcrumbs" aria-label="Breadcrumb">
-            <span className="breadcrumb-root">{section === "/import" || section === "/settings" ? "Manage" : section === "/follow-ups" || section === "/follow-up-dashboard" ? "Follow-ups" : "Workspace"}</span><ChevronRight aria-hidden="true" size={13} />
+            <span className="breadcrumb-root">{section === "/import" || section === "/settings" ? "Manage" : section === "/follow-ups" || section === "/follow-up-dashboard" ? "Follow-ups" : section === "/product-rates" ? "Reference" : "Workspace"}</span><ChevronRight aria-hidden="true" size={13} />
             {section !== pathname && ["/customers", "/products"].includes(section)
               ? <><Link to={section}>{current}</Link><ChevronRight size={13} aria-hidden="true" /><strong>{section === "/products" ? "Product profile" : "Customer profile"}</strong></>
               : <strong>{current}</strong>}

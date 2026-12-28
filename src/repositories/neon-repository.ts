@@ -425,3 +425,51 @@ export async function reassignTaskApi(taskId: string, targetUserId: string, temp
 export async function markUserNotificationsReadApi(ids: string[]) {
   return workspaceCall<{ ok: true }>("markUserNotificationsRead", [ids])
 }
+
+export interface ProductRateRecord {
+  productId: string
+  name: string
+  categoryId: string
+  categoryName: string
+  nature: PurchasingNature
+  unit: string | null
+  standardRatePaise: number | null
+  mrpPaise: number | null
+  billedLines: number
+  customerCount: number
+  latestRatePaise: number | null
+  latestDate: string | null
+  latestBillNo: string | null
+  minRatePaise: number | null
+  maxRatePaise: number | null
+  avgRatePaise: number | null
+  rateChanged: boolean
+  varianceVsStandardPaise: number | null
+  varianceVsStandardPct: number | null
+  discountVsMrpPct: number | null
+}
+
+export interface ProductRateHistoryRecord {
+  id: string
+  billDate: string
+  billNo: string
+  customerName: string
+  quantity: number
+  unit: string | null
+  ratePaise: number
+}
+
+export async function fetchProductRatesApi(fromDate?: string | null, toDate?: string | null) {
+  return workspaceCall<{
+    rows: ProductRateRecord[]
+    coverageStart: string | null
+    coveredThrough: string | null
+  }>("loadProductRates", [fromDate ?? null, toDate ?? null])
+}
+
+export async function fetchProductRateHistoryApi(productId: string, fromDate?: string | null, toDate?: string | null) {
+  return workspaceCall<{
+    product: { id: string; name: string; unit: string | null; standardRatePaise: number | null; mrpPaise: number | null }
+    entries: ProductRateHistoryRecord[]
+  }>("loadProductRateHistory", [productId, fromDate ?? null, toDate ?? null])
+}

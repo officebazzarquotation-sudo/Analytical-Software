@@ -1403,6 +1403,223 @@ export async function loadCustomerAuditLogDb(sql: Sql, customerId: string) {
   return { entries: rows.map(mapAuditRow) }
 }
 
+export interface StaffProductRateRow {
+  productId: string
+  name: string
+  categoryId: string
+  categoryName: string
+  nature: PurchasingNature
+  unit: string | null
+  standardRatePaise: number | null
+  mrpPaise: number | null
+  billedLines: number
+  customerCount: number
+  latestRatePaise: number | null
+  latestDate: string | null
+  latestBillNo: string | null
+  minRatePaise: number | null
+  maxRatePaise: number | null
+  avgRatePaise: number | null
+  rateChanged: boolean
+  varianceVsStandardPaise: number | null
+  varianceVsStandardPct: number | null
+  discountVsMrpPct: number | null
+}
+
+export interface StaffProductRateHistoryRow {
+  id: string
+  billDate: string
+  billNo: string
+  customerName: string
+  quantity: number
+  unit: string | null
+  ratePaise: number
+}
+
+/**
+ * Read-only product rate summary safe for both Owner and Staff roles.
+ * Intentionally excludes invoice totals, GST, and sales revenue amounts.
+ */
+export async function loadProductRatesDb(
+  sql: Sql,
+  fromDate?: string | null,
+  toDate?: string | null,
+): Promise<{ rows: StaffProductRateRow[]; coverageStart: string | null; coveredThrough: string | null }> {
+  const from = fromDate && /^\d{4}-\d{2}-\d{2}$/.test(fromDate) ? fromDate : null
+  const to = toDate && /^\d{4}-\d{2}-\d{2}$/.test(toDate) ? toDate : null
+  const [rows, coverageRows] = await Promise.all([
+    sql.query(
+      `WITH filtered AS (
+         SELECT ii.id, ii.product_id, ii.invoice_bill_no, ii.quantity, ii.rate_paise, ii.amount_paise,
+                ii.source_row, i.bill_date, i.customer_id
+           FROM invoice_items ii
+           JOIN invoices i ON i.bill_no = ii.invoice_bill_no
+          WHERE ii.rate_paise > 0
+            AND ($1::date IS NULL OR i.bill_date >= $1::date)
+            AND ($2::date IS NULL OR i.bill_date <= $2::date)
+       ),
+       agg AS (
+         SELECT product_id,
+                count(*)::int AS billed_lines,
+                count(DISTINCT customer_id)::int AS customer_count,
+                min(rate_paise)::text AS min_rate_paise,
+                max(rate_paise)::text AS max_rate_paise,
+                CASE
+                  WHEN COALESCE(sum(CASE WHEN quantity > 0 THEN quantity ELSE 0 END), 0) > 0
+                    THEN round(sum(CASE WHEN quantity > 0 THEN amount_paise ELSE 0 END)::numeric
+                      / sum(CASE WHEN quantity > 0 THEN quantity ELSE 0 END))::bigint::text
+                  ELSE round(avg(rate_paise))::bigint::text
+                END AS avg_rate_paise
+           FROM filtered
+          GROUP BY product_id
+       ),
+       latest AS (
+         SELECT DISTINCT ON (product_id)
+                product_id,
+                rate_paise::text AS latest_rate_paise,
+                bill_date::text AS latest_date,
+                invoice_bill_no AS latest_bill_no
+           FROM filtered
+          ORDER BY product_id, bill_date DESC, invoice_bill_no DESC, source_row DESC, id DESC
+       )
+       SELECT p.id, p.name, p.category_id, COALESCE(pc.name, 'Unclassified') AS category_name,
+              p.nature, p.unit,
+              p.standard_rate_paise::text AS standard_rate_paise,
+              p.mrp_paise::text AS mrp_paise,
+              COALESCE(a.billed_lines, 0) AS billed_lines,
+              COALESCE(a.customer_count, 0) AS customer_count,
+              l.latest_rate_paise, l.latest_date, l.latest_bill_no,
+              a.min_rate_paise, a.max_rate_paise, a.avg_rate_paise
+         FROM products p
+         LEFT JOIN product_categories pc ON pc.id = p.category_id
+         LEFT JOIN agg a ON a.product_id = p.id
+         LEFT JOIN latest l ON l.product_id = p.id
+        ORDER BY (COALESCE(a.billed_lines, 0) > 0) DESC,
+                 (p.standard_rate_paise IS NOT NULL OR p.mrp_paise IS NOT NULL) DESC,
+                 p.name ASC`,
+      [from, to],
+    ),
+    sql.query(`SELECT coverage_start::text AS coverage_start, covered_through::text AS covered_through FROM report_coverage WHERE report_type = 'items' LIMIT 1`),
+  ])
+
+  const mapped: StaffProductRateRow[] = (rows as Array<{
+    id: string; name: string; category_id: string; category_name: string; nature: PurchasingNature;
+    unit: string | null; standard_rate_paise: string | null; mrp_paise: string | null;
+    billed_lines: number; customer_count: number; latest_rate_paise: string | null;
+    latest_date: string | null; latest_bill_no: string | null;
+    min_rate_paise: string | null; max_rate_paise: string | null; avg_rate_paise: string | null
+  }>).map(row => {
+    const standardRatePaise = row.standard_rate_paise != null ? Number(row.standard_rate_paise) : null
+    const mrpPaise = row.mrp_paise != null ? Number(row.mrp_paise) : null
+    const latestRatePaise = row.latest_rate_paise != null ? Number(row.latest_rate_paise) : null
+    const minRatePaise = row.min_rate_paise != null ? Number(row.min_rate_paise) : null
+    const maxRatePaise = row.max_rate_paise != null ? Number(row.max_rate_paise) : null
+    const avgRatePaise = row.avg_rate_paise != null ? Number(row.avg_rate_paise) : null
+    const varianceVsStandardPaise = latestRatePaise !== null && standardRatePaise !== null
+      ? latestRatePaise - standardRatePaise
+      : null
+    const varianceVsStandardPct = varianceVsStandardPaise !== null && standardRatePaise !== null && standardRatePaise > 0
+      ? (varianceVsStandardPaise / standardRatePaise) * 100
+      : null
+    const discountVsMrpPct = latestRatePaise !== null && mrpPaise !== null && mrpPaise > 0
+      ? ((mrpPaise - latestRatePaise) / mrpPaise) * 100
+      : null
+    return {
+      productId: row.id,
+      name: row.name,
+      categoryId: row.category_id,
+      categoryName: row.category_name,
+      nature: row.nature,
+      unit: row.unit,
+      standardRatePaise,
+      mrpPaise,
+      billedLines: Number(row.billed_lines ?? 0),
+      customerCount: Number(row.customer_count ?? 0),
+      latestRatePaise,
+      latestDate: row.latest_date ?? null,
+      latestBillNo: row.latest_bill_no ?? null,
+      minRatePaise,
+      maxRatePaise,
+      avgRatePaise,
+      rateChanged: minRatePaise !== null && maxRatePaise !== null && minRatePaise !== maxRatePaise,
+      varianceVsStandardPaise,
+      varianceVsStandardPct,
+      discountVsMrpPct,
+    }
+  })
+  const cov = coverageRows[0] as { coverage_start?: string | null; covered_through?: string | null } | undefined
+  return {
+    rows: mapped,
+    coverageStart: cov?.coverage_start ?? null,
+    coveredThrough: cov?.covered_through ?? null,
+  }
+}
+
+/**
+ * Read-only per-line billed rate history for one product (no revenue totals or GST).
+ */
+export async function loadProductRateHistoryDb(
+  sql: Sql,
+  productId: string,
+  fromDate?: string | null,
+  toDate?: string | null,
+): Promise<{
+  product: { id: string; name: string; unit: string | null; standardRatePaise: number | null; mrpPaise: number | null }
+  entries: StaffProductRateHistoryRow[]
+}> {
+  const from = fromDate && /^\d{4}-\d{2}-\d{2}$/.test(fromDate) ? fromDate : null
+  const to = toDate && /^\d{4}-\d{2}-\d{2}$/.test(toDate) ? toDate : null
+  const [products, rows] = await Promise.all([
+    sql.query(
+      `SELECT id, name, unit, standard_rate_paise::text AS standard_rate_paise, mrp_paise::text AS mrp_paise
+         FROM products WHERE id = $1 LIMIT 1`,
+      [productId],
+    ),
+    sql.query(
+      `SELECT ii.id, i.bill_date::text AS bill_date, ii.invoice_bill_no AS bill_no,
+              COALESCE(c.name, i.party_name) AS customer_name,
+              ii.quantity::text AS quantity, p.unit, ii.rate_paise::text AS rate_paise
+         FROM invoice_items ii
+         JOIN invoices i ON i.bill_no = ii.invoice_bill_no
+         JOIN products p ON p.id = ii.product_id
+         LEFT JOIN customers c ON c.id = i.customer_id
+        WHERE ii.product_id = $1
+          AND ii.rate_paise > 0
+          AND ($2::date IS NULL OR i.bill_date >= $2::date)
+          AND ($3::date IS NULL OR i.bill_date <= $3::date)
+        ORDER BY i.bill_date DESC, ii.invoice_bill_no DESC, ii.source_row DESC, ii.id DESC
+        LIMIT 250`,
+      [productId, from, to],
+    ),
+  ])
+  const productRow = products[0] as {
+    id: string; name: string; unit: string | null;
+    standard_rate_paise: string | null; mrp_paise: string | null
+  } | undefined
+  if (!productRow) throw new Error("Product was not found.")
+  return {
+    product: {
+      id: productRow.id,
+      name: productRow.name,
+      unit: productRow.unit,
+      standardRatePaise: productRow.standard_rate_paise != null ? Number(productRow.standard_rate_paise) : null,
+      mrpPaise: productRow.mrp_paise != null ? Number(productRow.mrp_paise) : null,
+    },
+    entries: (rows as Array<{
+      id: string; bill_date: string; bill_no: string; customer_name: string;
+      quantity: string; unit: string | null; rate_paise: string
+    }>).map(row => ({
+      id: row.id,
+      billDate: row.bill_date,
+      billNo: row.bill_no,
+      customerName: row.customer_name,
+      quantity: Number(row.quantity),
+      unit: row.unit,
+      ratePaise: Number(row.rate_paise),
+    })),
+  }
+}
+
 export async function saveProductDb(
   sql: Sql,
   productId: string,

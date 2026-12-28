@@ -16,7 +16,8 @@ import {
 } from "./auth"
 import {
   applyWorkbookToNeon, confirmImportDeletionDb, getSyncState,
-  loadBootstrapState, loadCustomerAuditLogDb, loadInvoicesChunk, loadItemsChunk, loadWorkspaceState,
+  loadBootstrapState, loadCustomerAuditLogDb, loadInvoicesChunk, loadItemsChunk,
+  loadProductRateHistoryDb, loadProductRatesDb, loadWorkspaceState,
   markNotificationsReadDb, overrideCustomerPriorityDb, previewImportDeletionDb,
   saveCustomerContactDb, saveCustomerMobilesDb, saveFollowUpDb, saveFollowUpV2ConfigDb,
   saveProductDb, saveSettingsDb, updateCustomerVerificationDb,
@@ -619,6 +620,18 @@ export async function handleNeonApi(
         }
         case "getCustomerAuditLog": {
           sendJson(request, response, 200, await loadCustomerAuditLogDb(sql, identifier.parse(args[0])))
+          return
+        }
+        case "loadProductRates": {
+          const optDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional()
+          const result = await loadProductRatesDb(sql, optDate.parse(args[0]), optDate.parse(args[1]))
+          sendJson(request, response, 200, result)
+          return
+        }
+        case "loadProductRateHistory": {
+          const optDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional()
+          const result = await loadProductRateHistoryDb(sql, identifier.parse(args[0]), optDate.parse(args[1]), optDate.parse(args[2]))
+          sendJson(request, response, 200, result)
           return
         }
         case "markNotificationsRead": {
