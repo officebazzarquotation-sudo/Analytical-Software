@@ -237,6 +237,17 @@ textarea.control { height: auto; min-height: 84px; padding: 8px 10px; resize: ve
 .chart-frame { min-width: 0; width: 100%; }
 .trend-chart { height: 246px; padding: 0 10px 9px 6px; }
 .product-page .category-trend-chart { height: 280px; }
+.concentration-body { display: flex; flex-direction: column; gap: 8px; }
+.concentration-chart { height: 262px; padding: 0 8px 4px 2px; }
+.concentration-legend { display: flex; flex-wrap: wrap; gap: 10px 16px; justify-content: center; font-size: 11px; color: var(--muted-foreground); padding-bottom: 4px; }
+.concentration-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.concentration-legend i { width: 8px; height: 8px; border-radius: 999px; display: inline-block; }
+.concentration-tooltip { background: var(--card); color: var(--foreground); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-size: 12px; box-shadow: 0 8px 24px #00000033; min-width: 196px; display: flex; flex-direction: column; gap: 4px; }
+.concentration-tooltip strong { font-size: 12.5px; line-height: 1.3; }
+.concentration-tooltip small { color: var(--muted-foreground); font-size: 11px; margin-bottom: 3px; }
+.concentration-tooltip div { display: flex; justify-content: space-between; gap: 12px; font-variant-numeric: tabular-nums; }
+.concentration-tooltip div span { color: var(--muted-foreground); }
+.concentration-tooltip .risk-tag { margin-top: 4px; padding-top: 5px; border-top: 1px solid var(--border); font-weight: 600; font-size: 11px; }
 .comparison-chart { height: 220px; }
 .comparison-body { padding: 0 12px 12px 8px; }
 .comparison-legend { display: flex; gap: 14px; justify-content: flex-end; padding: 0 10px; color: var(--muted-foreground); font-size: 11px; }

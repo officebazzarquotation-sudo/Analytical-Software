@@ -7,14 +7,14 @@ import { Button } from "@/components/ui/button"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { DataTable } from "@/components/tables/data-table"
 import { PeriodFilter } from "@/components/filters/period-filter"
-import { ContributionChart, MetricTrend } from "@/components/charts/sales-charts"
+import { ContributionChart, ProductConcentrationChart } from "@/components/charts/sales-charts"
 import { DataFreshness } from "@/components/data-freshness"
 import { defaultPeriod } from "@/domain/dates"
 import { inr } from "@/domain/financial/invoices"
 import { PURCHASING_NATURES, unclassifiedCategory } from "@/domain/products/types"
 import { purchaseRules } from "@/domain/products/activity"
 import { productFilters, productRateSummaries, productTotals, productTransactions } from "@/services/product-analytics"
-import { categoryMonths, itemCoverage, productReport, type ProductComparison } from "@/services/product-report"
+import { itemCoverage, productReport, type ProductComparison } from "@/services/product-report"
 import { groupBy } from "@/utils/group-by"
 import { amountLabel, comparisonColumns, ProductSalesTable } from "./product-components"
 import { RankedList, productUrl } from "./product-links"
@@ -27,17 +27,6 @@ const views = [
   ["overview", "Overview"], ["products", "Product-wise Analysis"], ["categories", "Category-wise Analysis"],
   ["activity", "Purchase Activity"], ["master", "Product Master"], ["rates", "Product Rate"],
 ] as const
-
-const CATEGORY_TREND_COLORS = [
-  "#60a5fa", // sky blue
-  "#34d399", // emerald
-  "#fbbf24", // amber
-  "#c084fc", // violet
-  "#22d3ee", // cyan
-  "#fb7185", // rose
-  "#fb923c", // orange
-  "#94a3b8", // slate
-]
 
 type CategoryRow = ReturnType<typeof productReport>["categories"][number]
 
@@ -92,11 +81,14 @@ export function ProductAnalysis() {
   const report = productReport(filtered, period, today, coverage.check, compare ? mode : "none", cutoff, tab === "overview")
   const { current, totals, products, range, status } = report
   const sold = products.filter(row => row.occasions > 0)
-  const categoryTrend = categoryMonths(current, range, coverage.check)
-  const categorySeries = categoryTrend.categories.map((entry, index) => ({
-    key: entry.id,
-    name: entry.name,
-    color: CATEGORY_TREND_COLORS[index % CATEGORY_TREND_COLORS.length],
+  const concentration = sold.slice(0, 20).map(row => ({
+    id: row.product.id,
+    name: row.product.name,
+    category: row.category.name,
+    value: row.value,
+    customers: row.customers,
+    occasions: row.occasions,
+    to: productUrl(row.product.id, customer),
   }))
   const unknown = status !== "Complete" && !current.length
   const metrics = [
@@ -209,8 +201,8 @@ export function ProductAnalysis() {
 
       <TabsContent value="overview">
         <div className="analytics-grid">
-          <Panel title="Category sales trend" description="Monthly sales value by category from verified item lines">
-            <MetricTrend data={categoryTrend.data} series={categorySeries} label="Monthly sales value by category" money className="category-trend-chart" />
+          <Panel title="Top products: revenue vs customer count" description="Top 20 products · Dot size shows purchase occasions · Click a dot to open product">
+            <ProductConcentrationChart entries={concentration} />
           </Panel>
           <Panel title="Sales contribution by category">
             <ContributionChart entries={contribution} label="Sales contribution by product category" amountLabel="Product sales" />

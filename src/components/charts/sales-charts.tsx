@@ -1,5 +1,5 @@
-import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts"
-import { Link } from "react-router-dom"
+import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, ResponsiveContainer, Scatter, ScatterChart, Tooltip, XAxis, YAxis, ZAxis } from "recharts"
+import { Link, useNavigate } from "react-router-dom"
 import { chartInr, inr } from "@/domain/financial/invoices"
 import { amountLabels } from "@/domain/financial/invoices"
 import type { groupSales, monthlySales } from "@/domain/financial/reporting"
@@ -123,5 +123,106 @@ export function MetricTrend({ data, series, label, money = false, className }: {
         })}
       </LineChart>
     </ResponsiveContainer>
+  </div>
+}
+
+export interface ProductConcentrationPoint {
+  id: string
+  name: string
+  category: string
+  value: number
+  customers: number
+  occasions: number
+  to: string
+}
+
+function concentrationColor(customers: number) {
+  if (customers <= 2) return "#fb7185" // High concentration risk
+  if (customers <= 5) return "#fbbf24" // Moderate concentration
+  return "#34d399" // Broad repeat demand
+}
+
+export function ProductConcentrationChart({ entries, label = "Top products revenue versus customer count" }: {
+  entries: ProductConcentrationPoint[]
+  label?: string
+}) {
+  const navigate = useNavigate()
+  if (!entries.length) {
+    return <Empty title="No product sales to display" detail="Choose a different reporting period or clear filters." />
+  }
+  return <div className="concentration-body">
+    <div className="chart-frame concentration-chart" role="group" aria-label={label}>
+      <ResponsiveContainer width="100%" height="100%" minWidth={0} initialDimension={{ width: 350, height: 250 }}>
+        <ScatterChart margin={{ left: 4, right: 18, top: 14, bottom: 12 }}>
+          <CartesianGrid stroke="var(--chart-grid)" strokeDasharray="4 4" />
+          <XAxis
+            type="number"
+            dataKey="customers"
+            name="Customers"
+            allowDecimals={false}
+            tick={axis}
+            tickLine={false}
+            axisLine={false}
+            domain={[0, (max: number) => Math.max(4, Math.ceil(max * 1.12))]}
+            label={{ value: "Unique customers", position: "insideBottom", offset: -6, fill: "var(--muted-foreground)", fontSize: 11 }}
+          />
+          <YAxis
+            type="number"
+            dataKey="value"
+            name="Sales value"
+            tickFormatter={chartInr}
+            tick={axis}
+            tickLine={false}
+            axisLine={false}
+            width={62}
+          />
+          <ZAxis type="number" dataKey="occasions" range={[70, 260]} name="Purchase occasions" />
+          <Tooltip
+            cursor={{ strokeDasharray: "3 3", stroke: "var(--border)" }}
+            content={({ active, payload }) => {
+              if (!active || !payload?.length) return null
+              const point = payload[0].payload as ProductConcentrationPoint
+              const avgPerCustomer = point.customers > 0 ? Math.round(point.value / point.customers) : point.value
+              const riskLabel = point.customers <= 2 ? "High concentration (1–2 buyers)" : point.customers <= 5 ? "Moderate (3–5 buyers)" : "Broad demand (6+ buyers)"
+              return (
+                <div className="concentration-tooltip">
+                  <strong>{point.name}</strong>
+                  <small>{point.category}</small>
+                  <div><span>Sales value</span><b>{inr(point.value)}</b></div>
+                  <div><span>Customers</span><b>{point.customers}</b></div>
+                  <div><span>Occasions</span><b>{point.occasions}</b></div>
+                  <div><span>Avg / customer</span><b>{inr(avgPerCustomer)}</b></div>
+                  <div className="risk-tag" style={{ color: concentrationColor(point.customers) }}>{riskLabel}</div>
+                </div>
+              )
+            }}
+          />
+          <Scatter
+            data={entries}
+            isAnimationActive={false}
+            onClick={node => {
+              const point = node as unknown as ProductConcentrationPoint | undefined
+              if (point?.to) navigate(point.to)
+            }}
+            style={{ cursor: "pointer" }}
+          >
+            {entries.map(entry => (
+              <Cell
+                key={entry.id}
+                fill={concentrationColor(entry.customers)}
+                fillOpacity={0.86}
+                stroke="var(--card)"
+                strokeWidth={1.5}
+              />
+            ))}
+          </Scatter>
+        </ScatterChart>
+      </ResponsiveContainer>
+    </div>
+    <div className="concentration-legend">
+      <span><i style={{ background: "#fb7185" }} />1–2 buyers (risky)</span>
+      <span><i style={{ background: "#fbbf24" }} />3–5 buyers</span>
+      <span><i style={{ background: "#34d399" }} />6+ buyers (broad demand)</span>
+    </div>
   </div>
 }
