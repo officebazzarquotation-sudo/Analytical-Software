@@ -321,19 +321,30 @@ function AiChatWidget({ config }: { config: AiChatConfig }) {
     setLoading(true)
 
     try {
-      const response = await fetch(config.endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          messages: nextHistory.slice(-16).map(m => ({ role: m.role, content: m.content })),
-        }),
-      })
+      const controller = new AbortController()
+      const timer = window.setTimeout(() => controller.abort(), 45_000)
+      let response: Response
+      try {
+        response = await fetch(config.endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            messages: nextHistory.slice(-16).map(m => ({ role: m.role, content: m.content })),
+          }),
+          signal: controller.signal,
+        })
+      } finally {
+        window.clearTimeout(timer)
+      }
       const payload = await response.json().catch(() => ({})) as {
         reply?: string
         sources?: SourceCitation[]
         elapsedMs?: number
         model?: string
         error?: string
+      }
+      if (response.status === 401) {
+        throw new Error("Your session expired or another account signed in from this browser. Refresh and sign in again (use Incognito or a separate browser profile to keep Owner and Staff open together).")
       }
       if (!response.ok || !payload.reply) {
         throw new Error(payload.error || "Unable to get a response from the AI assistant.")
@@ -350,7 +361,11 @@ function AiChatWidget({ config }: { config: AiChatConfig }) {
         },
       ])
     } catch (problem) {
-      setError(problem instanceof Error ? problem.message : "AI assistant request failed.")
+      if (problem instanceof Error && problem.name === "AbortError") {
+        setError("The AI assistant took too long to respond. Please retry or try a simpler follow-up question.")
+      } else {
+        setError(problem instanceof Error ? problem.message : "AI assistant request failed.")
+      }
     } finally {
       setLoading(false)
     }

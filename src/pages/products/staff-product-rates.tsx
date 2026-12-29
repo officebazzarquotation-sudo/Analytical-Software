@@ -49,6 +49,7 @@ export function StaffProductRatesPage() {
   const [historyLoading, setHistoryLoading] = useState(false)
   const [historyError, setHistoryError] = useState("")
 
+  const syncRevision = (state as { syncRevision?: string }).syncRevision
   useEffect(() => {
     let active = true
     setLoading(true)
@@ -63,7 +64,7 @@ export function StaffProductRatesPage() {
       .catch(problem => { if (active) setError(messageOf(problem)) })
       .finally(() => { if (active) setLoading(false) })
     return () => { active = false }
-  }, [range.from, range.to])
+  }, [range.from, range.to, syncRevision])
 
   async function openHistory(row: ProductRateRecord) {
     setHistoryTarget(row)

@@ -24,13 +24,13 @@ export interface AiChatResult {
 const MAX_TOOL_ROUNDS = 4
 const MAX_SQL_ROWS = 60
 const MAX_TOOL_JSON_CHARS = 18_000
-const OVERALL_DEADLINE_MS = 40_000
-const GEMINI_TIMEOUT_MS = 12_000
+const OVERALL_DEADLINE_MS = 32_000
+const GEMINI_TIMEOUT_MS = 10_000
 const DEFAULT_MODELS = [
   process.env.GEMINI_MODEL?.trim(),
   "gemini-3.5-flash-lite",
-  "gemini-3.5-flash",
   "gemini-3.8-flash",
+  "gemini-3.6-flash",
 ].filter((m): m is string => Boolean(m))
 
 const FORBIDDEN_SQL_PATTERN = /\b(insert|update|delete|drop|alter|truncate|create|grant|revoke|copy|call|do|execute|prepare|deallocate|vacuum|analyze|reindex|cluster|lock|listen|notify|unlisten|discard|set|reset|show|comment|rename|merge|replace|pg_sleep|pg_read_file|pg_read_binary_file|pg_ls_dir|pg_terminate_backend|pg_cancel_backend|dblink|lo_import|lo_export|lo_unlink|txid_current)\b/i

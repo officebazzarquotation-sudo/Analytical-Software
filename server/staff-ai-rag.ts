@@ -6,13 +6,13 @@ type Sql = NeonQueryFunction<false, false>
 
 const MAX_TOOL_ROUNDS = 4
 const MAX_TOOL_JSON_CHARS = 18_000
-const OVERALL_DEADLINE_MS = 40_000
-const GEMINI_TIMEOUT_MS = 12_000
+const OVERALL_DEADLINE_MS = 32_000
+const GEMINI_TIMEOUT_MS = 10_000
 const DEFAULT_MODELS = [
   process.env.GEMINI_STAFF_MODEL?.trim(),
   "gemini-3.5-flash-lite",
-  "gemini-3.5-flash",
   "gemini-3.8-flash",
+  "gemini-3.6-flash",
 ].filter((m): m is string => Boolean(m))
 
 // Strict non-financial guardrail: Staff AI must never answer sales, revenue, GST, rates, or admin questions.
@@ -37,6 +37,8 @@ export function detectStaffFallbackIntent(text: string):
   | { kind: "due_today" }
   | { kind: "overdue_callbacks" }
   | { kind: "scheduled" }
+  | { kind: "quotation_order" }
+  | { kind: "complaint" }
   | { kind: "overdue_purchases" }
   | { kind: "missing_mobiles" }
   | { kind: "overview" }
@@ -45,6 +47,8 @@ export function detectStaffFallbackIntent(text: string):
   if (/\b(due\s+today|today'?s?\s+(?:callback|follow|task|call)|call\s+today)\b/.test(q)) return { kind: "due_today" }
   if (/\boverdue\s+(?:callback|follow|task|call)s?\b/.test(q)) return { kind: "overdue_callbacks" }
   if (/\b(scheduled|upcoming)\b.*\b(callback|follow|call)s?\b|\bcallbacks?\s+scheduled\b/.test(q)) return { kind: "scheduled" }
+  if (/\b(quotation|order\s+expected|pending\s+order|open\s+quote)\b/.test(q)) return { kind: "quotation_order" }
+  if (/\b(complaint|issue|escalat)\b/.test(q)) return { kind: "complaint" }
   if (/\b(missing|without|no)\b.*\b(mobiles?|phones?|contacts?|numbers?)\b/.test(q)) return { kind: "missing_mobiles" }
   if (/\b(overdue|lapsed|inactive|grace\s*period)\b/.test(q) && !/\bcallback\b/.test(q)) return { kind: "overdue_purchases" }
   if (/\bwho\s+(?:to\s+)?(?:call|follow\s*up|contact)\b/.test(q)) return { kind: "overdue_purchases" }
@@ -545,6 +549,30 @@ async function runStaffFallbackAnswer(sql: Sql, userText: string, sources: AiSou
       `\n\n*Answered directly from Neon PostgreSQL while Gemini was temporarily busy.*`
   }
 
+  if (intent.kind === "quotation_order" || intent.kind === "complaint") {
+    const isComplaint = intent.kind === "complaint"
+    const label = isComplaint ? "Complaint Follow-ups" : "Quotation & Order Follow-ups"
+    const rows = await sql.query(
+      isComplaint
+        ? `SELECT c.name, c.mobile_numbers, ft.status, fe.contact_date::text AS last_contact, fe.follow_up_by, fe.response
+             FROM follow_up_tasks ft JOIN customers c ON c.id = ft.customer_id
+             LEFT JOIN follow_up_events fe ON fe.id = ft.latest_event_id
+            WHERE ft.status = 'Complaint'
+            ORDER BY ft.updated_at DESC LIMIT 20`
+        : `SELECT c.name, c.mobile_numbers, ft.status, fe.contact_date::text AS last_contact, fe.follow_up_by, fe.response
+             FROM follow_up_tasks ft JOIN customers c ON c.id = ft.customer_id
+             LEFT JOIN follow_up_events fe ON fe.id = ft.latest_event_id
+            WHERE ft.status IN ('Quotation & Order', 'Quotation')
+               OR fe.response IN ('Quotation required', 'Quotation sent', 'Order expected')
+            ORDER BY ft.updated_at DESC LIMIT 20`,
+    )
+    sources.push({ tool: "local_sql", label: `Direct DB: ${label}`, rowCount: rows.length })
+    if (!rows.length) return `There are **0** active ${label.toLowerCase()} right now.`
+    return `### ${label}\n| Customer | Mobile | Status | Last Contact | Staff | Response |\n| :--- | :--- | :--- | :--- | :--- | :--- |\n` +
+      rows.map(r => `| ${r.name} | ${Array.isArray(r.mobile_numbers) && r.mobile_numbers.length ? r.mobile_numbers.join(", ") : "Missing"} | ${r.status || "—"} | ${r.last_contact || "—"} | ${r.follow_up_by || "—"} | ${r.response || "—"} |`).join("\n") +
+      `\n\n*Answered directly from Neon PostgreSQL while Gemini was temporarily busy.*`
+  }
+
   if (intent.kind === "overview") {
     const counts = await sql.query(`SELECT status, count(*)::int AS count FROM follow_up_tasks GROUP BY status ORDER BY status`)
     sources.push({ tool: "local_sql", label: "Direct DB: Follow-up overview", rowCount: counts.length })
@@ -667,20 +695,21 @@ export async function callStaffGeminiWithKeyFailover(
   throw lastError ?? new Error("No available Gemini API key.")
 }
 
-async function callGeminiWithFallback(apiKey: string, initialModel: string, body: Record<string, unknown>, hasFallbackKey = false) {
+async function callGeminiWithFallback(
+  apiKey: string,
+  initialModel: string,
+  body: Record<string, unknown>,
+  hasFallbackKey = false,
+  deadlineAt = Date.now() + OVERALL_DEADLINE_MS,
+) {
   const orderedCandidates = [...new Set([initialModel, ...DEFAULT_MODELS])]
-  const attempts: string[] = []
-  for (const m of orderedCandidates) {
-    attempts.push(m)
-    if (m === "gemini-3.5-flash-lite") attempts.push(m)
-  }
-
   let lastError: unknown
-  for (let i = 0; i < attempts.length; i++) {
-    const model = attempts[i]
-    if (i > 0 && attempts[i - 1] === model) await new Promise(r => setTimeout(r, 850))
+  for (const model of orderedCandidates) {
+    const remainingMs = deadlineAt - Date.now()
+    if (remainingMs < 3_500) break
+    const perCallTimeout = Math.min(model.includes("flash-lite") ? 8_000 : GEMINI_TIMEOUT_MS, remainingMs)
     try {
-      const json = await callGemini(apiKey, model, withModelGenerationConfig(model, body), model.includes("flash-lite") ? 10_000 : GEMINI_TIMEOUT_MS)
+      const json = await callGemini(apiKey, model, withModelGenerationConfig(model, body), perCallTimeout)
       return { model, json, useThinkingConfig: /^gemini-3/i.test(model) && !/flash-lite/i.test(model) }
     } catch (err) {
       lastError = err
@@ -688,8 +717,10 @@ async function callGeminiWithFallback(apiKey: string, initialModel: string, body
       // If this key's quota/token is drained and we have GEMINI_API_KEY_3 ready, switch keys immediately!
       if (hasFallbackKey && isQuotaOrKeyDrainedError(err)) throw err
       if (status === 400 && /^gemini-3/i.test(model) && !/flash-lite/i.test(model)) {
+        const retryLeft = deadlineAt - Date.now()
+        if (retryLeft < 3_500) throw err
         try {
-          const json = await callGemini(apiKey, model, withModelGenerationConfig(model, body, true), GEMINI_TIMEOUT_MS)
+          const json = await callGemini(apiKey, model, withModelGenerationConfig(model, body, true), Math.min(GEMINI_TIMEOUT_MS, retryLeft))
           return { model, json, useThinkingConfig: false }
         } catch (retryErr) {
           lastError = retryErr
@@ -700,31 +731,35 @@ async function callGeminiWithFallback(apiKey: string, initialModel: string, body
       if (!isRetryableGeminiError(err)) throw err
     }
   }
-  try {
-    const listRes = await fetch("https://generativelanguage.googleapis.com/v1beta/models", {
-      headers: { "x-goog-api-key": apiKey },
-      signal: AbortSignal.timeout(6_000),
-    })
-    if (listRes.ok) {
-      const data = await listRes.json() as { models?: Array<{ name?: string; supportedGenerationMethods?: string[] }> }
-      const discovered = (data.models ?? [])
-        .filter(m => m.name && m.supportedGenerationMethods?.includes("generateContent") && /flash/i.test(m.name) && !/omni|preview|image|audio|tts/i.test(m.name))
-        .map(m => m.name!.replace(/^models\//, ""))
-        .filter(m => !orderedCandidates.includes(m))
-        .sort()
-        .reverse()
-      for (const model of discovered.slice(0, 2)) {
-        try {
-          const json = await callGemini(apiKey, model, withModelGenerationConfig(model, body, true), 10_000)
-          return { model, json, useThinkingConfig: false }
-        } catch (discErr) {
-          lastError = discErr
-          if (!isRetryableGeminiError(discErr)) throw discErr
+  if (deadlineAt - Date.now() >= 8_000) {
+    try {
+      const listRes = await fetch("https://generativelanguage.googleapis.com/v1beta/models", {
+        headers: { "x-goog-api-key": apiKey },
+        signal: AbortSignal.timeout(4_500),
+      })
+      if (listRes.ok) {
+        const data = await listRes.json() as { models?: Array<{ name?: string; supportedGenerationMethods?: string[] }> }
+        const discovered = (data.models ?? [])
+          .filter(m => m.name && m.supportedGenerationMethods?.includes("generateContent") && /flash/i.test(m.name) && !/omni|preview|image|audio|tts/i.test(m.name))
+          .map(m => m.name!.replace(/^models\//, ""))
+          .filter(m => !orderedCandidates.includes(m))
+          .sort()
+          .reverse()
+        for (const model of discovered.slice(0, 1)) {
+          const left = deadlineAt - Date.now()
+          if (left < 3_500) break
+          try {
+            const json = await callGemini(apiKey, model, withModelGenerationConfig(model, body, true), Math.min(8_000, left))
+            return { model, json, useThinkingConfig: false }
+          } catch (discErr) {
+            lastError = discErr
+            if (!isRetryableGeminiError(discErr)) throw discErr
+          }
         }
       }
+    } catch {
+      // Keep original lastError
     }
-  } catch {
-    // Keep original lastError
   }
   throw lastError ?? new Error("No available Gemini model found.")
 }
@@ -775,9 +810,10 @@ export async function runStaffFollowUpAiChat(
   let activeModel = DEFAULT_MODELS[0]
   let useThinkingConfig = /^gemini-3/i.test(activeModel) && !/flash-lite/i.test(activeModel)
   let finalReply = ""
+  const deadlineAt = started + OVERALL_DEADLINE_MS
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-    if (Date.now() - started > OVERALL_DEADLINE_MS) break
+    if (Date.now() > deadlineAt - 2_000) break
     const payload = {
       systemInstruction,
       contents,
@@ -789,14 +825,14 @@ export async function runStaffFollowUpAiChat(
     try {
       if (round === 0) {
         const first = await callStaffGeminiWithKeyFailover(apiKeys, activeKeyIndex, key =>
-          callGeminiWithFallback(key, activeModel, payload, apiKeys.indexOf(key) + 1 < apiKeys.length),
+          callGeminiWithFallback(key, activeModel, payload, apiKeys.indexOf(key) + 1 < apiKeys.length, deadlineAt),
         )
         activeKeyIndex = first.keyIndex
         activeModel = first.model
         useThinkingConfig = first.useThinkingConfig
         responseJson = first.json
       } else {
-        const remaining = Math.max(8_000, OVERALL_DEADLINE_MS - (Date.now() - started))
+        const remaining = Math.max(4_000, deadlineAt - Date.now())
         try {
           responseJson = await callGemini(
             apiKeys[activeKeyIndex],
@@ -809,10 +845,9 @@ export async function runStaffFollowUpAiChat(
           const nextStart = isQuotaOrKeyDrainedError(roundErr) && activeKeyIndex + 1 < apiKeys.length
             ? activeKeyIndex + 1
             : activeKeyIndex
-          if (nextStart === activeKeyIndex) await new Promise(r => setTimeout(r, 850))
-          else console.log("[staff-ai] key-failover", { fromKey: activeKeyIndex + 1, toKey: nextStart + 1, status: (roundErr as { status?: number })?.status ?? "error" })
+          if (nextStart !== activeKeyIndex) console.log("[staff-ai] key-failover", { fromKey: activeKeyIndex + 1, toKey: nextStart + 1, status: (roundErr as { status?: number })?.status ?? "error" })
           const retry = await callStaffGeminiWithKeyFailover(apiKeys, nextStart, key =>
-            callGeminiWithFallback(key, activeModel, payload, apiKeys.indexOf(key) + 1 < apiKeys.length),
+            callGeminiWithFallback(key, activeModel, payload, apiKeys.indexOf(key) + 1 < apiKeys.length, deadlineAt),
           )
           activeKeyIndex = retry.keyIndex
           activeModel = retry.model
@@ -821,7 +856,7 @@ export async function runStaffFollowUpAiChat(
         }
       }
     } catch (geminiErr) {
-      if (isRetryableGeminiError(geminiErr)) {
+      if (isRetryableGeminiError(geminiErr) || isQuotaOrKeyDrainedError(geminiErr)) {
         const fallback = await runStaffFallbackAnswer(sql, lastUserText, sources).catch(() => null)
         if (fallback) {
           return { reply: fallback, sources, model: "neon-direct-fallback", elapsedMs: Date.now() - started }

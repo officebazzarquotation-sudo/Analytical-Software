@@ -22711,13 +22711,13 @@ async function markUserNotificationsReadDb(sql, userId, ids) {
 var MAX_TOOL_ROUNDS = 4;
 var MAX_SQL_ROWS = 60;
 var MAX_TOOL_JSON_CHARS = 18e3;
-var OVERALL_DEADLINE_MS = 4e4;
-var GEMINI_TIMEOUT_MS = 12e3;
+var OVERALL_DEADLINE_MS = 32e3;
+var GEMINI_TIMEOUT_MS = 1e4;
 var DEFAULT_MODELS = [
   process.env.GEMINI_MODEL?.trim(),
   "gemini-3.5-flash-lite",
-  "gemini-3.5-flash",
-  "gemini-3.8-flash"
+  "gemini-3.8-flash",
+  "gemini-3.6-flash"
 ].filter((m) => Boolean(m));
 var FORBIDDEN_SQL_PATTERN = /\b(insert|update|delete|drop|alter|truncate|create|grant|revoke|copy|call|do|execute|prepare|deallocate|vacuum|analyze|reindex|cluster|lock|listen|notify|unlisten|discard|set|reset|show|comment|rename|merge|replace|pg_sleep|pg_read_file|pg_read_binary_file|pg_ls_dir|pg_terminate_backend|pg_cancel_backend|dblink|lo_import|lo_export|lo_unlink|txid_current)\b/i;
 var FORBIDDEN_TABLES_PATTERN = /\b(app_users|user_sessions|password_hash|token_hash|pg_catalog|information_schema|pg_shadow|pg_authid|pg_roles|pg_user|pg_stat_activity)\b/i;
@@ -23643,13 +23643,13 @@ ${liveSnapshot}
 // server/staff-ai-rag.ts
 var MAX_TOOL_ROUNDS2 = 4;
 var MAX_TOOL_JSON_CHARS2 = 18e3;
-var OVERALL_DEADLINE_MS2 = 4e4;
-var GEMINI_TIMEOUT_MS2 = 12e3;
+var OVERALL_DEADLINE_MS2 = 32e3;
+var GEMINI_TIMEOUT_MS2 = 1e4;
 var DEFAULT_MODELS2 = [
   process.env.GEMINI_STAFF_MODEL?.trim(),
   "gemini-3.5-flash-lite",
-  "gemini-3.5-flash",
-  "gemini-3.8-flash"
+  "gemini-3.8-flash",
+  "gemini-3.6-flash"
 ].filter((m) => Boolean(m));
 var FINANCIAL_OR_ADMIN_PATTERN = /\b(sales|revenue|turnover|profit|margin|gst|tax|cgst|sgst|igst|cess|bill\s+amount|invoice\s+amount|gross|net\s+sales|rate|price|pricing|cost|paise|rupee|inr|amount\s+sold|total\s+billing|financial\s+year|fy\s*20\d{2}|export|csv|settings|password|app_users|user_sessions|import\s+data|delete\s+import|sql\s+query)\b|₹/i;
 var FOLLOW_UP_ALLOW_OVERRIDE = /\b(follow[- ]?up|callback|quotation\s+(?:follow|status|pending|sent|required|reminder)|wrong\s+number|call\s+script|whatsapp\s+message|email\s+draft)\b/i;
@@ -23668,6 +23668,8 @@ function detectStaffFallbackIntent(text2) {
   if (/\b(due\s+today|today'?s?\s+(?:callback|follow|task|call)|call\s+today)\b/.test(q)) return { kind: "due_today" };
   if (/\boverdue\s+(?:callback|follow|task|call)s?\b/.test(q)) return { kind: "overdue_callbacks" };
   if (/\b(scheduled|upcoming)\b.*\b(callback|follow|call)s?\b|\bcallbacks?\s+scheduled\b/.test(q)) return { kind: "scheduled" };
+  if (/\b(quotation|order\s+expected|pending\s+order|open\s+quote)\b/.test(q)) return { kind: "quotation_order" };
+  if (/\b(complaint|issue|escalat)\b/.test(q)) return { kind: "complaint" };
   if (/\b(missing|without|no)\b.*\b(mobiles?|phones?|contacts?|numbers?)\b/.test(q)) return { kind: "missing_mobiles" };
   if (/\b(overdue|lapsed|inactive|grace\s*period)\b/.test(q) && !/\bcallback\b/.test(q)) return { kind: "overdue_purchases" };
   if (/\bwho\s+(?:to\s+)?(?:call|follow\s*up|contact)\b/.test(q)) return { kind: "overdue_purchases" };
@@ -24118,6 +24120,30 @@ async function runStaffFallbackAnswer(sql, userText, sources) {
 
 *Answered directly from Neon PostgreSQL while Gemini was temporarily busy.*`;
   }
+  if (intent.kind === "quotation_order" || intent.kind === "complaint") {
+    const isComplaint = intent.kind === "complaint";
+    const label = isComplaint ? "Complaint Follow-ups" : "Quotation & Order Follow-ups";
+    const rows = await sql.query(
+      isComplaint ? `SELECT c.name, c.mobile_numbers, ft.status, fe.contact_date::text AS last_contact, fe.follow_up_by, fe.response
+             FROM follow_up_tasks ft JOIN customers c ON c.id = ft.customer_id
+             LEFT JOIN follow_up_events fe ON fe.id = ft.latest_event_id
+            WHERE ft.status = 'Complaint'
+            ORDER BY ft.updated_at DESC LIMIT 20` : `SELECT c.name, c.mobile_numbers, ft.status, fe.contact_date::text AS last_contact, fe.follow_up_by, fe.response
+             FROM follow_up_tasks ft JOIN customers c ON c.id = ft.customer_id
+             LEFT JOIN follow_up_events fe ON fe.id = ft.latest_event_id
+            WHERE ft.status IN ('Quotation & Order', 'Quotation')
+               OR fe.response IN ('Quotation required', 'Quotation sent', 'Order expected')
+            ORDER BY ft.updated_at DESC LIMIT 20`
+    );
+    sources.push({ tool: "local_sql", label: `Direct DB: ${label}`, rowCount: rows.length });
+    if (!rows.length) return `There are **0** active ${label.toLowerCase()} right now.`;
+    return `### ${label}
+| Customer | Mobile | Status | Last Contact | Staff | Response |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+` + rows.map((r) => `| ${r.name} | ${Array.isArray(r.mobile_numbers) && r.mobile_numbers.length ? r.mobile_numbers.join(", ") : "Missing"} | ${r.status || "\u2014"} | ${r.last_contact || "\u2014"} | ${r.follow_up_by || "\u2014"} | ${r.response || "\u2014"} |`).join("\n") + `
+
+*Answered directly from Neon PostgreSQL while Gemini was temporarily busy.*`;
+  }
   if (intent.kind === "overview") {
     const counts2 = await sql.query(`SELECT status, count(*)::int AS count FROM follow_up_tasks GROUP BY status ORDER BY status`);
     sources.push({ tool: "local_sql", label: "Direct DB: Follow-up overview", rowCount: counts2.length });
@@ -24214,27 +24240,25 @@ async function callStaffGeminiWithKeyFailover(apiKeys, initialKeyIndex, invoke) 
   }
   throw lastError ?? new Error("No available Gemini API key.");
 }
-async function callGeminiWithFallback2(apiKey, initialModel, body, hasFallbackKey = false) {
+async function callGeminiWithFallback2(apiKey, initialModel, body, hasFallbackKey = false, deadlineAt = Date.now() + OVERALL_DEADLINE_MS2) {
   const orderedCandidates = [.../* @__PURE__ */ new Set([initialModel, ...DEFAULT_MODELS2])];
-  const attempts = [];
-  for (const m of orderedCandidates) {
-    attempts.push(m);
-    if (m === "gemini-3.5-flash-lite") attempts.push(m);
-  }
   let lastError;
-  for (let i = 0; i < attempts.length; i++) {
-    const model = attempts[i];
-    if (i > 0 && attempts[i - 1] === model) await new Promise((r) => setTimeout(r, 850));
+  for (const model of orderedCandidates) {
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs < 3500) break;
+    const perCallTimeout = Math.min(model.includes("flash-lite") ? 8e3 : GEMINI_TIMEOUT_MS2, remainingMs);
     try {
-      const json2 = await callGemini2(apiKey, model, withModelGenerationConfig2(model, body), model.includes("flash-lite") ? 1e4 : GEMINI_TIMEOUT_MS2);
+      const json2 = await callGemini2(apiKey, model, withModelGenerationConfig2(model, body), perCallTimeout);
       return { model, json: json2, useThinkingConfig: /^gemini-3/i.test(model) && !/flash-lite/i.test(model) };
     } catch (err) {
       lastError = err;
       const status = err.status;
       if (hasFallbackKey && isQuotaOrKeyDrainedError(err)) throw err;
       if (status === 400 && /^gemini-3/i.test(model) && !/flash-lite/i.test(model)) {
+        const retryLeft = deadlineAt - Date.now();
+        if (retryLeft < 3500) throw err;
         try {
-          const json2 = await callGemini2(apiKey, model, withModelGenerationConfig2(model, body, true), GEMINI_TIMEOUT_MS2);
+          const json2 = await callGemini2(apiKey, model, withModelGenerationConfig2(model, body, true), Math.min(GEMINI_TIMEOUT_MS2, retryLeft));
           return { model, json: json2, useThinkingConfig: false };
         } catch (retryErr) {
           lastError = retryErr;
@@ -24245,25 +24269,29 @@ async function callGeminiWithFallback2(apiKey, initialModel, body, hasFallbackKe
       if (!isRetryableGeminiError2(err)) throw err;
     }
   }
-  try {
-    const listRes = await fetch("https://generativelanguage.googleapis.com/v1beta/models", {
-      headers: { "x-goog-api-key": apiKey },
-      signal: AbortSignal.timeout(6e3)
-    });
-    if (listRes.ok) {
-      const data = await listRes.json();
-      const discovered = (data.models ?? []).filter((m) => m.name && m.supportedGenerationMethods?.includes("generateContent") && /flash/i.test(m.name) && !/omni|preview|image|audio|tts/i.test(m.name)).map((m) => m.name.replace(/^models\//, "")).filter((m) => !orderedCandidates.includes(m)).sort().reverse();
-      for (const model of discovered.slice(0, 2)) {
-        try {
-          const json2 = await callGemini2(apiKey, model, withModelGenerationConfig2(model, body, true), 1e4);
-          return { model, json: json2, useThinkingConfig: false };
-        } catch (discErr) {
-          lastError = discErr;
-          if (!isRetryableGeminiError2(discErr)) throw discErr;
+  if (deadlineAt - Date.now() >= 8e3) {
+    try {
+      const listRes = await fetch("https://generativelanguage.googleapis.com/v1beta/models", {
+        headers: { "x-goog-api-key": apiKey },
+        signal: AbortSignal.timeout(4500)
+      });
+      if (listRes.ok) {
+        const data = await listRes.json();
+        const discovered = (data.models ?? []).filter((m) => m.name && m.supportedGenerationMethods?.includes("generateContent") && /flash/i.test(m.name) && !/omni|preview|image|audio|tts/i.test(m.name)).map((m) => m.name.replace(/^models\//, "")).filter((m) => !orderedCandidates.includes(m)).sort().reverse();
+        for (const model of discovered.slice(0, 1)) {
+          const left = deadlineAt - Date.now();
+          if (left < 3500) break;
+          try {
+            const json2 = await callGemini2(apiKey, model, withModelGenerationConfig2(model, body, true), Math.min(8e3, left));
+            return { model, json: json2, useThinkingConfig: false };
+          } catch (discErr) {
+            lastError = discErr;
+            if (!isRetryableGeminiError2(discErr)) throw discErr;
+          }
         }
       }
+    } catch {
     }
-  } catch {
   }
   throw lastError ?? new Error("No available Gemini model found.");
 }
@@ -24305,8 +24333,9 @@ ${snapshot}
   let activeModel = DEFAULT_MODELS2[0];
   let useThinkingConfig = /^gemini-3/i.test(activeModel) && !/flash-lite/i.test(activeModel);
   let finalReply = "";
+  const deadlineAt = started + OVERALL_DEADLINE_MS2;
   for (let round = 0; round < MAX_TOOL_ROUNDS2; round++) {
-    if (Date.now() - started > OVERALL_DEADLINE_MS2) break;
+    if (Date.now() > deadlineAt - 2e3) break;
     const payload = {
       systemInstruction,
       contents,
@@ -24319,14 +24348,14 @@ ${snapshot}
         const first = await callStaffGeminiWithKeyFailover(
           apiKeys,
           activeKeyIndex,
-          (key2) => callGeminiWithFallback2(key2, activeModel, payload, apiKeys.indexOf(key2) + 1 < apiKeys.length)
+          (key2) => callGeminiWithFallback2(key2, activeModel, payload, apiKeys.indexOf(key2) + 1 < apiKeys.length, deadlineAt)
         );
         activeKeyIndex = first.keyIndex;
         activeModel = first.model;
         useThinkingConfig = first.useThinkingConfig;
         responseJson = first.json;
       } else {
-        const remaining = Math.max(8e3, OVERALL_DEADLINE_MS2 - (Date.now() - started));
+        const remaining = Math.max(4e3, deadlineAt - Date.now());
         try {
           responseJson = await callGemini2(
             apiKeys[activeKeyIndex],
@@ -24337,12 +24366,11 @@ ${snapshot}
         } catch (roundErr) {
           if (!isQuotaOrKeyDrainedError(roundErr) && !isRetryableGeminiError2(roundErr)) throw roundErr;
           const nextStart = isQuotaOrKeyDrainedError(roundErr) && activeKeyIndex + 1 < apiKeys.length ? activeKeyIndex + 1 : activeKeyIndex;
-          if (nextStart === activeKeyIndex) await new Promise((r) => setTimeout(r, 850));
-          else console.log("[staff-ai] key-failover", { fromKey: activeKeyIndex + 1, toKey: nextStart + 1, status: roundErr?.status ?? "error" });
+          if (nextStart !== activeKeyIndex) console.log("[staff-ai] key-failover", { fromKey: activeKeyIndex + 1, toKey: nextStart + 1, status: roundErr?.status ?? "error" });
           const retry = await callStaffGeminiWithKeyFailover(
             apiKeys,
             nextStart,
-            (key2) => callGeminiWithFallback2(key2, activeModel, payload, apiKeys.indexOf(key2) + 1 < apiKeys.length)
+            (key2) => callGeminiWithFallback2(key2, activeModel, payload, apiKeys.indexOf(key2) + 1 < apiKeys.length, deadlineAt)
           );
           activeKeyIndex = retry.keyIndex;
           activeModel = retry.model;
@@ -24351,7 +24379,7 @@ ${snapshot}
         }
       }
     } catch (geminiErr) {
-      if (isRetryableGeminiError2(geminiErr)) {
+      if (isRetryableGeminiError2(geminiErr) || isQuotaOrKeyDrainedError(geminiErr)) {
         const fallback = await runStaffFallbackAnswer(sql, lastUserText, sources).catch(() => null);
         if (fallback) {
           return { reply: fallback, sources, model: "neon-direct-fallback", elapsedMs: Date.now() - started };
