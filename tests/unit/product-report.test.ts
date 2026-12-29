@@ -1,7 +1,7 @@
 import { expect, it } from "vitest"
 import { createDemoState } from "../../src/data/demo/seed"
 import { defaultPeriod, DEMO_TODAY, periodBounds } from "../../src/domain/dates"
-import { itemCoverage, productComparisonRange, productMonths, productReport } from "../../src/services/product-report"
+import { categoryMonths, itemCoverage, productComparisonRange, productMonths, productReport } from "../../src/services/product-report"
 import { productFilters, productTransactions } from "../../src/services/product-analytics"
 import { createLocalRepository, STORAGE_KEY } from "../../src/repositories/mock/local-repository"
 import { customerOverview } from "../../src/services/selectors"
@@ -61,6 +61,25 @@ it("aligns comparison periods, distinguishes complete zero from missing data and
     .toMatchObject({ status: "Partial", products: [{ comparison: { difference: null, percentage: null } }] })
   expect(productMonths([], { from: "2026-10-01", to: "2026-10-31" }, coverage.check)[0].value).toBe(0)
   expect(productMonths([], { from: "2026-10-01", to: "2026-10-31" }, partial.check)[0].value).toBeNull()
+})
+
+it("builds monthly category sales trend series sorted by total value with coverage-aware nulls", () => {
+  const state = createDemoState()
+  const full = productTransactions(state)
+  const coverage = itemCoverage(state, full, DEMO_TODAY)
+  const trend = categoryMonths(full, { from: "2026-09-01", to: "2026-11-30" }, coverage.check)
+  expect(trend.data).toHaveLength(3)
+  expect(trend.categories.length).toBeGreaterThan(0)
+  for (let i = 1; i < trend.categories.length; i++) {
+    expect(trend.categories[i - 1].total).toBeGreaterThanOrEqual(trend.categories[i].total)
+  }
+  const top = trend.categories[0]
+  const octExpected = full
+    .filter(row => row.category.id === top.id && row.date.startsWith("2026-10"))
+    .reduce((sum, row) => sum + row.item.amountPaise, 0)
+  expect(trend.data[1][top.id]).toBe(octExpected)
+  const futureTrend = categoryMonths(full, { from: "2027-01-01", to: "2027-02-28" }, coverage.check)
+  expect(futureTrend.data[0][top.id]).toBeNull()
 })
 
 it("changes category and purchasing nature separately while preserving linked purchases and saved data", async () => {

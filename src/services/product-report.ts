@@ -110,3 +110,34 @@ export function productMonths(rows: ProductTransaction[], range: Range, coverage
     }
   })
 }
+
+export function categoryMonths(rows: ProductTransaction[], range: Range, coverage: CheckCoverage) {
+  const byCategory = groupBy(rows, row => row.category.id)
+  const categories = [...byCategory.entries()]
+    .map(([id, entries]) => ({
+      id,
+      name: entries[0].category.name,
+      total: productTotals(entries).value,
+    }))
+    .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name))
+  const byMonth = groupBy(rows, row => row.date.slice(0, 7))
+  const data = monthKeys(range.from, range.to).map(key => {
+    const entries = byMonth.get(key) ?? []
+    const month = monthRange(key)
+    const status = coverage(
+      { from: month.from < range.from ? range.from : month.from, to: month.to > range.to ? range.to : month.to },
+      entries.length,
+    )
+    const monthCategories = groupBy(entries, row => row.category.id)
+    const point: { short: string; label: string; coverageNote?: string; [key: string]: string | number | null | undefined } = {
+      ...monthInfo(key),
+      coverageNote: status === "Complete" ? undefined : status === "Partial" ? "Partial item coverage" : status,
+    }
+    for (const category of categories) {
+      const catEntries = monthCategories.get(category.id) ?? []
+      point[category.id] = recordedAmount(productTotals(catEntries).value, status, catEntries.length)
+    }
+    return point
+  })
+  return { data, categories }
+}

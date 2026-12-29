@@ -94,14 +94,14 @@ export function ContributionChart({ entries, label, amountLabel }: {
   </div>
 }
 
-export function MetricTrend({ data, series, label, money = false }: {
+export function MetricTrend({ data, series, label, money = false, className }: {
   data: { short: string; label: string; coverageNote?: string; [key: string]: string | number | null | undefined }[]
-  series: { key: string; name: string }[]; label: string; money?: boolean
+  series: { key: string; name: string; color?: string }[]; label: string; money?: boolean; className?: string
 }) {
   if (!data.some(point => series.some(item => typeof point[item.key] === "number" && point[item.key] !== 0))) {
     return <Empty title={data.some(point => point.coverageNote) ? "No recorded sales to display" : "No purchases in this period"} />
   }
-  return <div className="chart-frame trend-chart" role="group" aria-label={label}>
+  return <div className={["chart-frame trend-chart", className].filter(Boolean).join(" ")} role="group" aria-label={label}>
     <ResponsiveContainer width="100%" height="100%" minWidth={0} initialDimension={{ width: 350, height: 240 }}>
       <LineChart data={data} margin={{ left: 0, right: 20, top: 12, bottom: 8 }}>
         <CartesianGrid stroke="var(--chart-grid)" vertical={false} strokeDasharray="4 4" />
@@ -112,9 +112,15 @@ export function MetricTrend({ data, series, label, money = false }: {
             const point = items[0]?.payload
             return point?.coverageNote ? point.label + " · " + point.coverageNote : point?.label ?? ""
           }} />
-        {series.length > 1 && <Legend wrapperStyle={{ fontSize: 11 }} />}
-        {series.map((item, index) => <Line key={item.key} dataKey={item.key} name={item.name} stroke={colors[index % colors.length]}
-          strokeDasharray={index >= colors.length ? "5 4" : undefined} strokeWidth={2} dot={data.length === 1} isAnimationActive={false} />)}
+        {series.length > 1 && <Legend wrapperStyle={{ fontSize: 11, paddingTop: 6 }} />}
+        {series.map((item, index) => {
+          const stroke = item.color ?? colors[index % colors.length]
+          return <Line key={item.key} type="monotone" dataKey={item.key} name={item.name} stroke={stroke}
+            strokeDasharray={!item.color && index >= colors.length ? "5 4" : undefined} strokeWidth={2}
+            dot={data.length === 1 ? { r: 3, fill: stroke } : false}
+            activeDot={{ r: 4, strokeWidth: 2, stroke: "var(--card)", fill: stroke }}
+            isAnimationActive={false} />
+        })}
       </LineChart>
     </ResponsiveContainer>
   </div>
