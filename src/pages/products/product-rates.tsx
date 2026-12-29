@@ -38,9 +38,36 @@ function VarianceBadge({ diffPaise, pct }: { diffPaise: number | null; pct: numb
   )
 }
 
-export function ProductRatesView({ rows, allRows, customerFilter }: {
+export function ProductRateMetrics({ rows }: { rows: ProductRateSummary[] }) {
+  const pricedCount = rows.filter(row => row.standardRatePaise !== null || row.mrpPaise !== null).length
+  const billedCount = rows.filter(row => row.latestRatePaise !== null).length
+  const belowStandardCount = rows.filter(row => row.varianceVsStandardPaise !== null && row.varianceVsStandardPaise < 0).length
+  const changedCount = rows.filter(row => row.rateChanged).length
+
+  return (
+    <div className="metric-grid product-metrics rate-metrics">
+      <section className="metric">
+        <div className="metric-head"><h2>With Billed Rates</h2><span className="metric-icon tone-blue"><ReceiptText size={16} /></span></div>
+        <strong className="metric-number">{billedCount}</strong>
+      </section>
+      <section className="metric">
+        <div className="metric-head"><h2>Standard / MRP Set</h2><span className="metric-icon tone-blue"><Tag size={16} /></span></div>
+        <strong className="metric-number">{pricedCount}</strong>
+      </section>
+      <section className="metric">
+        <div className="metric-head"><h2>Below Standard Rate</h2><span className="metric-icon tone-blue"><ArrowDownRight size={16} /></span></div>
+        <strong className="metric-number">{belowStandardCount}</strong>
+      </section>
+      <section className="metric">
+        <div className="metric-head"><h2>Rate Changed</h2><span className="metric-icon tone-blue"><BadgeIndianRupee size={16} /></span></div>
+        <strong className="metric-number">{changedCount}</strong>
+      </section>
+    </div>
+  )
+}
+
+export function ProductRatesView({ rows, customerFilter }: {
   rows: ProductRateSummary[]
-  allRows: ProductRateSummary[]
   customerFilter: string
 }) {
   const { state, repository, commit, date } = useDemo()
@@ -51,11 +78,6 @@ export function ProductRatesView({ rows, allRows, customerFilter }: {
   const [feedback, setFeedback] = useState("")
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
-
-  const pricedCount = allRows.filter(row => row.standardRatePaise !== null || row.mrpPaise !== null).length
-  const billedCount = allRows.filter(row => row.latestRatePaise !== null).length
-  const belowStandardCount = allRows.filter(row => row.varianceVsStandardPaise !== null && row.varianceVsStandardPaise < 0).length
-  const changedCount = allRows.filter(row => row.rateChanged).length
 
   function openEditor(row: ProductRateSummary) {
     setEditing(row)
@@ -231,25 +253,6 @@ export function ProductRatesView({ rows, allRows, customerFilter }: {
   ]
 
   return <>
-    <div className="metric-grid product-metrics rate-metrics">
-      <section className="metric">
-        <div className="metric-head"><h2>With Billed Rates</h2><span className="metric-icon tone-blue"><ReceiptText size={16} /></span></div>
-        <strong className="metric-number">{billedCount}</strong>
-      </section>
-      <section className="metric">
-        <div className="metric-head"><h2>Standard / MRP Set</h2><span className="metric-icon tone-blue"><Tag size={16} /></span></div>
-        <strong className="metric-number">{pricedCount}</strong>
-      </section>
-      <section className="metric">
-        <div className="metric-head"><h2>Below Standard Rate</h2><span className="metric-icon tone-blue"><ArrowDownRight size={16} /></span></div>
-        <strong className="metric-number">{belowStandardCount}</strong>
-      </section>
-      <section className="metric">
-        <div className="metric-head"><h2>Rate Changed</h2><span className="metric-icon tone-blue"><BadgeIndianRupee size={16} /></span></div>
-        <strong className="metric-number">{changedCount}</strong>
-      </section>
-    </div>
-
     {feedback && <p className="feedback success" role="status">{feedback}</p>}
 
     <Panel

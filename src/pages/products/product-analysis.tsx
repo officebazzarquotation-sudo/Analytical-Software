@@ -19,7 +19,7 @@ import { groupBy } from "@/utils/group-by"
 import { amountLabel, comparisonColumns, ProductSalesTable } from "./product-components"
 import { RankedList, productUrl } from "./product-links"
 import { isUnclassified, ProductMaster } from "./product-master"
-import { ProductRatesView, RATE_FILTERS, type RateFilter } from "./product-rates"
+import { ProductRateMetrics, ProductRatesView, RATE_FILTERS, type RateFilter } from "./product-rates"
 import { activityStatuses, ProductActivityTable, timingAvailable } from "./product-activity"
 import { exportProductActivity, exportProductRates, exportProductReport } from "./product-export"
 
@@ -144,6 +144,11 @@ export function ProductAnalysis() {
       <div className="tabs-heading panel analytics-tabs"><TabsList variant="line" aria-label="Product views">
         {views.map(([id, label]) => <TabsTrigger key={id} value={id}>{label}</TabsTrigger>)}
       </TabsList></div>
+      {periodTab && (tab === "rates"
+        ? <ProductRateMetrics rows={allRates} />
+        : <div className="metric-grid product-metrics">{metrics.map(([label, result, Icon]) =>
+          <section className="metric" key={label}><div className="metric-head"><h2>{label}</h2>
+            <span className="metric-icon tone-blue"><Icon size={16} /></span></div><strong className="metric-number">{unknown ? "—" : result}</strong></section>)}</div>)}
       <div className={periodTab ? "filter-panel report-filters" : "filter-panel"}>
         {periodTab && <PeriodFilter hideReset />}
         <div className="secondary-filters">
@@ -185,9 +190,6 @@ export function ProductAnalysis() {
         {coverage.missing.some(row => row.source.billDate >= range.from && row.source.billDate <= range.to) &&
           "Some invoices have no verified item details."}
       </p>}
-      {periodTab && tab !== "rates" && <div className="metric-grid product-metrics">{metrics.map(([label, result, Icon]) =>
-        <section className="metric" key={label}><div className="metric-head"><h2>{label}</h2>
-          <span className="metric-icon tone-blue"><Icon size={16} /></span></div><strong className="metric-number">{unknown ? "—" : result}</strong></section>)}</div>}
 
       <TabsContent value="overview">
         <div className="analytics-grid">
@@ -248,7 +250,7 @@ export function ProductAnalysis() {
         </Panel>
       </TabsContent>
       <TabsContent value="master"><Panel title="Product master"><ProductMaster products={master} /></Panel></TabsContent>
-      <TabsContent value="rates"><ProductRatesView rows={rateRows} allRows={allRates} customerFilter={customer} /></TabsContent>
+      <TabsContent value="rates"><ProductRatesView rows={rateRows} customerFilter={customer} /></TabsContent>
     </Tabs>
   </div>
 }

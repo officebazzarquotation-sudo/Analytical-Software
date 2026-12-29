@@ -241,6 +241,25 @@ export function StaffProductRatesPage() {
         description="View-only reference for Standard Rate, MRP, and verified billed rates for customer quotations and follow-ups."
       />
 
+      <div className="metric-grid product-metrics rate-metrics">
+        <section className="metric">
+          <div className="metric-head"><h2>With Billed Rates</h2><span className="metric-icon tone-blue"><ReceiptText size={16} /></span></div>
+          <strong className="metric-number">{loading ? "—" : billedCount}</strong>
+        </section>
+        <section className="metric">
+          <div className="metric-head"><h2>Standard / MRP Set</h2><span className="metric-icon tone-blue"><Tag size={16} /></span></div>
+          <strong className="metric-number">{loading ? "—" : pricedCount}</strong>
+        </section>
+        <section className="metric">
+          <div className="metric-head"><h2>Below Standard Rate</h2><span className="metric-icon tone-blue"><ArrowDownRight size={16} /></span></div>
+          <strong className="metric-number">{loading ? "—" : belowStandardCount}</strong>
+        </section>
+        <section className="metric">
+          <div className="metric-head"><h2>Rate Changed</h2><span className="metric-icon tone-blue"><BadgeIndianRupee size={16} /></span></div>
+          <strong className="metric-number">{loading ? "—" : changedCount}</strong>
+        </section>
+      </div>
+
       <div className="filter-panel report-filters">
         <PeriodFilter hideReset />
         <div className="secondary-filters">
@@ -270,25 +289,6 @@ export function StaffProductRatesPage() {
         </p>
       )}
       {error && <p className="feedback error" role="alert">{error}</p>}
-
-      <div className="metric-grid product-metrics rate-metrics">
-        <section className="metric">
-          <div className="metric-head"><h2>With Billed Rates</h2><span className="metric-icon tone-blue"><ReceiptText size={16} /></span></div>
-          <strong className="metric-number">{loading ? "—" : billedCount}</strong>
-        </section>
-        <section className="metric">
-          <div className="metric-head"><h2>Standard / MRP Set</h2><span className="metric-icon tone-blue"><Tag size={16} /></span></div>
-          <strong className="metric-number">{loading ? "—" : pricedCount}</strong>
-        </section>
-        <section className="metric">
-          <div className="metric-head"><h2>Below Standard Rate</h2><span className="metric-icon tone-blue"><ArrowDownRight size={16} /></span></div>
-          <strong className="metric-number">{loading ? "—" : belowStandardCount}</strong>
-        </section>
-        <section className="metric">
-          <div className="metric-head"><h2>Rate Changed</h2><span className="metric-icon tone-blue"><BadgeIndianRupee size={16} /></span></div>
-          <strong className="metric-number">{loading ? "—" : changedCount}</strong>
-        </section>
-      </div>
 
       <Panel
         title="Product rates"
