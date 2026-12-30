@@ -44,7 +44,10 @@ export function customerDirectory(overview: CustomerOverview[], report: ReturnTy
     const count = account?.invoiceCount ?? 0
     return { ...row, gross: recordedAmount(account?.gross ?? 0, report.coverage, count),
       invoiceCount: recordedAmount(count, report.coverage, count) }
-  })
+  }).sort((a, b) =>
+    (b.activity.last ?? "").localeCompare(a.activity.last ?? "") ||
+    a.customer.name.localeCompare(b.customer.name),
+  )
 }
 
 export function customerActivityExplanation(activity: Activity) {

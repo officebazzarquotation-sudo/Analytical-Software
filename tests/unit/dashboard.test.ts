@@ -62,3 +62,18 @@ it("aligns Dashboard Follow-up Overview counts with Follow-up V2 records", () =>
   expect(summary.followUps["to-contact"].map(r => r.customerId).sort()).toEqual(expected.map(r => r.customerId).sort())
   expect(expected.some(r => r.customerId === oneTime.id)).toBe(true)
 })
+
+it("sorts follow-up dates latest first (November before October)", () => {
+  const state = createDemoState()
+  const [octCustomer, novCustomer] = state.customers
+  state.invoices = [
+    makeInvoice(octCustomer, "OCT-1", "2026-10-01", 5000, 0),
+    makeInvoice(novCustomer, "NOV-1", "2026-11-01", 5000, 1),
+  ]
+  const overview = customerOverview(state, DEMO_TODAY)
+  const summary = dashboardSummary(state, overview, defaultPeriod(2026), DEMO_TODAY)
+  const ids = summary.followUps["to-contact"].map(r => r.customerId)
+  expect(ids.indexOf(novCustomer.id)).toBeGreaterThanOrEqual(0)
+  expect(ids.indexOf(octCustomer.id)).toBeGreaterThanOrEqual(0)
+  expect(ids.indexOf(novCustomer.id)).toBeLessThan(ids.indexOf(octCustomer.id))
+})

@@ -235,7 +235,11 @@ export function FollowUpReport() {
         if (filters.hasEmail === "no" && r.hasEmail) return false
         return true
       })
-      .sort((a, b) => b.priorityScore - a.priorityScore || a.account.customer.name.localeCompare(b.account.customer.name))
+      .sort((a, b) =>
+        (b.lastPurchaseDate ?? "").localeCompare(a.lastPurchaseDate ?? "") ||
+        b.priorityScore - a.priorityScore ||
+        a.account.customer.name.localeCompare(b.account.customer.name),
+      )
   }, [pool, tab, todayParam, callbackParam, state.followUps, today, filters, isOwner])
 
   const moreCount = Object.entries(filters).filter(([k, v]) => k !== "search" && Boolean(v)).length

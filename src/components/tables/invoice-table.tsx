@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useMemo, useState } from "react"
 import type { ColumnDef } from "@tanstack/react-table"
 import { useDemo } from "@/app/demo-provider"
 import { amountLabels, calculateAmounts, inr, invoiceColumns, invoiceSourceValues, summarizeInvoices } from "@/domain/financial/invoices"
@@ -24,9 +24,16 @@ export function InvoiceTable({ invoices, showCustomer = true, amount = "net", re
     { header: "Net Amount", accessorFn: row => calculateAmounts(row.source).net, cell: ({ getValue }) => <span className={amount === "net" ? "strong-number" : ""}>{inr(Number(getValue()))}</span> },
   ]
 
-  const totals = register ? summarizeInvoices(invoices) : null
+  const sortedInvoices = useMemo(
+    () => [...invoices].sort((a, b) =>
+      b.source.billDate.localeCompare(a.source.billDate) ||
+      b.source.billNo.localeCompare(a.source.billNo),
+    ),
+    [invoices],
+  )
+  const totals = register ? summarizeInvoices(sortedInvoices) : null
   return <>
-    <DataTable caption="Invoice register" data={invoices} columns={columns} tableClassName={register ? "sales-numeric invoice-register-table" : undefined}
+    <DataTable caption="Invoice register" data={sortedInvoices} columns={columns} tableClassName={register ? "sales-numeric invoice-register-table" : undefined}
       footer={totals && <tr><th colSpan={columns.length - 3} scope="row">Total · {totals.invoiceCount} invoices</th>
         {(["gross", "gst", "net"] as const).map(key => <td key={key}>{inr(totals[key])}</td>)}</tr>} />
     <InvoiceDetails invoice={selected} onClose={() => setSelected(undefined)} showItems={register} />

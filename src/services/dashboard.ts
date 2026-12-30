@@ -12,7 +12,11 @@ export const customerActivityLabels = ["Active", "Inactive", "Lapsed", "Insuffic
 function buildDashboardFollowUps(state: DemoState, overview: CustomerOverview[], today: string) {
   const actionable = buildFollowUpV2Records(state, overview, today, { includeFinancialWeight: true })
     .filter(record => record.actionable)
-    .sort((a, b) => b.priorityScore - a.priorityScore)
+    .sort((a, b) =>
+      (b.lastPurchaseDate ?? "").localeCompare(a.lastPurchaseDate ?? "") ||
+      b.priorityScore - a.priorityScore ||
+      a.account.customer.name.localeCompare(b.account.customer.name),
+    )
   const queues: Record<OperationalTab, V2CustomerRecord[]> & { immediate: V2CustomerRecord[] } = {
     "to-contact": [],
     "in-progress": [],
