@@ -1,6 +1,6 @@
 import { ArrowRight, CalendarDays, FileText, IndianRupee, Package, ReceiptIndianRupee, UsersRound, Wallet } from "lucide-react"
 import { Link } from "react-router-dom"
-import { useState } from "react"
+import { useMemo, useState } from "react"
 import { useDemo } from "@/app/demo-provider"
 import { Empty, PageHeader, Panel, Select, Status } from "@/components/common"
 import { DataFreshness } from "@/components/data-freshness"
@@ -12,7 +12,7 @@ import type { AmountType } from "@/domain/types"
 import { REPORT_TYPES } from "@/domain/products/types"
 import { dashboardSummary } from "@/services/dashboard"
 import { categoryUrl, productUrl, RankedList } from "@/pages/products/product-links"
-import { FollowUpAction, FollowUpReasonCell } from "@/pages/follow-ups/follow-up-action"
+import { FollowUpAction } from "@/pages/follow-ups/follow-up-action"
 import { operationalTabs } from "@/domain/follow-ups/workflow"
 import { useReasonPresentation } from "@/pages/follow-ups/follow-up-reasons"
 
@@ -34,7 +34,7 @@ export function Dashboard() {
   const { state, overview, period, date, today } = useDemo()
   const [amount, setAmount] = useState<AmountType>("gross")
   const [feedback, setFeedback] = useState("")
-  const summary = dashboardSummary(state, overview, period, today)
+  const summary = useMemo(() => dashboardSummary(state, overview, period, today), [state, overview, period, today])
   const { bounds, totals, months, followUps, latestImport } = summary
   const amountName = { gross: "Gross Sales", gst: "GST Amount", net: "Net Sales" }[amount]
   const partial = months.filter(month => month[amount] !== null && month.coverageNote).map(month => month.short)
@@ -99,13 +99,20 @@ export function Dashboard() {
               <caption className="sr-only">Immediate follow-ups</caption>
               <thead><tr><th scope="col">Customer</th><th scope="col">Mobile Number</th><th scope="col">Follow-up Reason</th>
                 <th scope="col">Status</th><th scope="col">Action</th></tr></thead>
-              <tbody>{followUps.immediate.slice(0, 5).map(row => <tr key={row.customer.id}>
-                <td><Link className="table-link" to={"/customers/" + row.customer.id}>{row.customer.name}</Link></td>
-                <td>{row.customer.mobileNumbers?.length
-                  ? row.customer.mobileNumbers.map(number => <div key={number}>{number}</div>) : "Not available"}</td>
-                <td><FollowUpReasonCell row={row} /></td><td><Status>{row.status}</Status></td>
-                <td><FollowUpAction row={row} onSaved={() => setFeedback("Follow-up saved for " + row.customer.name + ".")} /></td>
-              </tr>)}</tbody>
+              <tbody>{followUps.immediate.slice(0, 5).map(rec => {
+                const { customer } = rec.account
+                return <tr key={customer.id}>
+                  <td><Link className="table-link" to={"/customers/" + customer.id}>{customer.name}</Link></td>
+                  <td>{customer.mobileNumbers?.length
+                    ? customer.mobileNumbers.map(number => <div key={number}>{number}</div>) : "Not available"}</td>
+                  <td><div className="follow-up-reason">
+                    <strong>{rec.primaryReasonLabel}</strong>
+                    <FollowUpAction row={rec.account.followUp} record={rec} entry="reasons" reasonLabel="View details" />
+                  </div></td>
+                  <td><Status>{rec.status}</Status></td>
+                  <td><FollowUpAction row={rec.account.followUp} record={rec} onSaved={() => setFeedback("Follow-up saved for " + customer.name + ".")} /></td>
+                </tr>
+              })}</tbody>
             </table>
           </div>}
       </Panel>

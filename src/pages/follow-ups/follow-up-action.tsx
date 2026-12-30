@@ -49,8 +49,8 @@ function waUrl(phone: string) {
   return `https://wa.me/${digits.length === 10 ? "91" + digits : digits}`
 }
 
-export function FollowUpAction({ row, primary = false, entry = "record", reasonLabel, onSaved }: {
-  row: FollowUpRow; primary?: boolean; entry?: WorkspaceEntry; reasonLabel?: string; onSaved?: () => void
+export function FollowUpAction({ row, record, primary = false, entry = "record", reasonLabel, onSaved }: {
+  row: FollowUpRow; record?: V2CustomerRecord; primary?: boolean; entry?: WorkspaceEntry; reasonLabel?: string; onSaved?: () => void
 }) {
   const [open, setOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
@@ -59,7 +59,7 @@ export function FollowUpAction({ row, primary = false, entry = "record", reasonL
       className={reasonLabel ? "reason-trigger" : undefined} aria-haspopup="dialog" onClick={() => setOpen(true)}>
       {entry === "reasons" ? reasonLabel ?? "View follow-up reasons" : <><PhoneCall aria-hidden="true" />Update Follow-up</>}
     </Button>
-    {open && <FollowUpWorkspace row={row} entry={entry} onClose={() => {
+    {open && <FollowUpWorkspace row={row} record={record} entry={entry} onClose={() => {
       setOpen(false)
       requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true }))
     }} onSaved={onSaved} />}

@@ -1,6 +1,7 @@
 import { expect, it } from "vitest"
 import { createDemoState, makeInvoice } from "../../src/data/demo/seed"
 import { defaultPeriod, DEMO_TODAY } from "../../src/domain/dates"
+import { buildFollowUpV2Records } from "../../src/domain/follow-ups/v2"
 import { dashboardSummary } from "../../src/services/dashboard"
 import { customerOverview } from "../../src/services/selectors"
 
@@ -48,4 +49,16 @@ it("distinguishes confirmed zero, incomplete and future months", () => {
   const zero = dashboardSummary({ ...state, invoices: [] }, [], defaultPeriod(2026), DEMO_TODAY)
   expect(zero.months[0]).toMatchObject({ gross: 0, gst: 0, net: 0 })
   expect(zero.months[8].gross).toBeNull()
+})
+
+it("aligns Dashboard Follow-up Overview counts with Follow-up V2 records", () => {
+  const state = createDemoState()
+  const [oneTime] = state.customers
+  state.invoices = [makeInvoice(oneTime, "ONCE-1", "2026-09-01", 5000, 0)]
+  const overview = customerOverview(state, DEMO_TODAY)
+  const summary = dashboardSummary(state, overview, defaultPeriod(2026), DEMO_TODAY)
+  const expected = buildFollowUpV2Records(state, overview, DEMO_TODAY, { includeFinancialWeight: true })
+    .filter(r => r.actionable && r.tab === "to-contact")
+  expect(summary.followUps["to-contact"].map(r => r.customerId).sort()).toEqual(expected.map(r => r.customerId).sort())
+  expect(expected.some(r => r.customerId === oneTime.id)).toBe(true)
 })
