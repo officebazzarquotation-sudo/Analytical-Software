@@ -1,12 +1,13 @@
 import { useCallback, useMemo, useRef, useState } from "react"
 import type { ColumnDef } from "@tanstack/react-table"
 import { useSearchParams } from "react-router-dom"
-import { Copy, Pencil, SlidersHorizontal } from "lucide-react"
+import { BookOpen, Copy, Pencil, SlidersHorizontal } from "lucide-react"
 import { useDemo } from "@/app/demo-provider"
 import { Empty, Field, PageHeader, SearchField, Select } from "@/components/common"
 import { DataTable } from "@/components/tables/data-table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Button } from "@/components/ui/button"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { fyLabel } from "@/domain/dates"
 import {
   buildFollowUpV2Records,
@@ -51,6 +52,50 @@ const emptyFilters = {
   hasEmail: "",
 }
 
+const CUSTOMER_CATEGORY_GUIDE: ReadonlyArray<{
+  key: CustomerSegment
+  label: string
+  tagline: string
+  action: string
+}> = [
+  {
+    key: "current-fy-overdue",
+    label: "Current FY Overdue",
+    tagline: "Regular buyers over 7 days late this year.",
+    action: "Call first to check stock needs.",
+  },
+  {
+    key: "reactivation",
+    label: "Customer Reactivation",
+    tagline: "Old regular buyers who stopped ordering.",
+    action: "Call to win them back.",
+  },
+  {
+    key: "repeat-dev",
+    label: "Repeat Purchase Development",
+    tagline: "Bought once or twice; no cycle yet.",
+    action: "Follow up after 30 days.",
+  },
+  {
+    key: "new-business",
+    label: "New Business Development",
+    tagline: "Saved contacts with no bills yet.",
+    action: "Verify details first, then share catalogue.",
+  },
+  {
+    key: "grace-period",
+    label: "Grace Period",
+    tagline: "Slightly late (within 7-day buffer).",
+    action: "Wait — moves to Overdue on day 8.",
+  },
+  {
+    key: "active",
+    label: "Active Customers",
+    tagline: "Buying on time; next order not due yet.",
+    action: "No need to chase.",
+  },
+]
+
 function conciseNextAction(rec: V2CustomerRecord): string {
   if (rec.isDisabled) return rec.verificationStatus === "do_not_contact" ? "Do Not Contact" : "Business Closed"
   if (rec.tab === "completed") return "Completed"
@@ -70,6 +115,7 @@ export function FollowUpReport() {
   const [params, setParams] = useSearchParams()
   const [filters, setFilters] = useState(emptyFilters)
   const [more, setMore] = useState(false)
+  const [guideOpen, setGuideOpen] = useState(false)
   const [feedback, setFeedback] = useState("")
   const [drawer, setDrawer] = useState<{ id: string; entry: WorkspaceEntry }>()
   const trigger = useRef<HTMLElement>(null)
@@ -99,6 +145,19 @@ export function FollowUpReport() {
     const yrs = new Set<number>()
     for (const r of records) if (r.lastPurchaseFy !== null) yrs.add(r.lastPurchaseFy)
     return [...yrs].sort((a, b) => b - a)
+  }, [records])
+
+  const segmentCounts = useMemo(() => {
+    const counts: Record<CustomerSegment, number> = {
+      "current-fy-overdue": 0,
+      reactivation: 0,
+      "repeat-dev": 0,
+      "new-business": 0,
+      "grace-period": 0,
+      active: 0,
+    }
+    for (const r of records) counts[r.segment]++
+    return counts
   }, [records])
 
   // Determine active record pool (shared across all authorised staff — no assignment restrictions!)
@@ -326,6 +385,47 @@ export function FollowUpReport() {
               {CUSTOMER_SEGMENTS.map(s => <option key={s.key} value={s.key}>{s.label}</option>)}
             </Select>
           </Field>
+          <Popover open={guideOpen} onOpenChange={setGuideOpen}>
+            <PopoverTrigger asChild>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                className="category-guide-btn"
+                aria-label="Customer Category guide"
+                title="Customer Category guide"
+              >
+                <BookOpen aria-hidden="true" />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="end" sideOffset={6} className="category-guide-popover">
+              <div className="category-guide-head">
+                <strong>Customer Categories</strong>
+                <span>{records.length.toLocaleString("en-IN")} total</span>
+              </div>
+              <ul className="category-guide-list">
+                {CUSTOMER_CATEGORY_GUIDE.map(item => (
+                  <li key={item.key}>
+                    <button
+                      type="button"
+                      className="category-guide-item"
+                      onClick={() => {
+                        updateParam({ segment: item.key, tab: "all", today: null, callback: null })
+                        setGuideOpen(false)
+                      }}
+                    >
+                      <div className="category-guide-title">
+                        <strong>{item.label}</strong>
+                        <span className="tab-count">{segmentCounts[item.key].toLocaleString("en-IN")}</span>
+                      </div>
+                      <p className="category-guide-tagline">{item.tagline}</p>
+                      <p className="category-guide-action">{item.action}</p>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </PopoverContent>
+          </Popover>
           <Button type="button" variant="outline" aria-expanded={more} aria-controls="more-follow-up-filters" onClick={() => setMore(!more)}>
             <SlidersHorizontal />More Filters{moreCount > 0 && <span className="tab-count">{moreCount}</span>}
           </Button>
