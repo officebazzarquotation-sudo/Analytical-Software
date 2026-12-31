@@ -221,6 +221,7 @@ CREATE TABLE IF NOT EXISTS follow_up_events (
   communication_method text CHECK (communication_method IS NULL OR communication_method IN (
     'Phone Call', 'WhatsApp', 'Email'
   )),
+  communication_methods jsonb,
   contact_date date NOT NULL,
   purchase_date date,
   response text NOT NULL CHECK (response IN (

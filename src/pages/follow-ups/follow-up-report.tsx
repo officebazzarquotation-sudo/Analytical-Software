@@ -19,6 +19,7 @@ import {
 import { followUpTabs as tabs } from "@/domain/follow-ups/workflow"
 import {
   COMMUNICATION_METHODS,
+  eventCommunicationMethods,
   FOLLOW_UP_OUTCOMES,
   FOLLOW_UP_PEOPLE,
   FOLLOW_UP_STATUSES,
@@ -213,9 +214,9 @@ export function FollowUpReport() {
           else if (p !== filters.person) return false
         }
         if (filters.method) {
-          const m = r.latestEvent?.communicationMethod ?? ""
-          if (filters.method === "missing") { if (m) return false }
-          else if (m !== filters.method) return false
+          const methods = eventCommunicationMethods(r.latestEvent)
+          if (filters.method === "missing") { if (methods.length > 0) return false }
+          else if (!methods.includes(filters.method as typeof COMMUNICATION_METHODS[number])) return false
         }
         if (filters.outcome && (r.latestOutcome ?? "") !== filters.outcome) return false
         if (filters.fy && String(r.lastPurchaseFy ?? "") !== filters.fy) return false
@@ -317,12 +318,13 @@ export function FollowUpReport() {
       accessorFn: r => r.latestEvent?.contactDate ?? "",
       cell: ({ row: { original: rec } }) => {
         const ev = rec.latestEvent
+        const methods = eventCommunicationMethods(ev)
         return ev ? (
           <div className="follow-up-contact">
             <strong>{date(ev.contactDate)}</strong>
             <small className="cell-note">
               {ev.followUpBy ?? "Not recorded"}
-              {ev.communicationMethod && <> · <MethodLabel method={ev.communicationMethod} /></>}
+              {methods.map(m => <span key={m}> · <MethodLabel method={m} /></span>)}
             </small>
           </div>
         ) : <span className="cell-note">Not Contacted</span>

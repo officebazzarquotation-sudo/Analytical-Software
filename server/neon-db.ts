@@ -44,7 +44,8 @@ function mapCustomer(row: { id: string; name: string; city: string; email?: stri
 
 function mapFollowUp(row: {
   id: string; customer_id: string; task_id: string | null; follow_up_by: string | null;
-  communication_method: CommunicationMethod | null; contact_date: string; purchase_date: string | null;
+  communication_method: CommunicationMethod | null; communication_methods?: CommunicationMethod[] | null;
+  contact_date: string; purchase_date: string | null;
   response: FollowUpEvent["response"]; remarks: string; next_date: string | null;
   status: FollowUpEvent["status"]; reason_ids: string[] | null; created_at: string | null;
   authenticated_account?: string | null; outcome?: FollowUpOutcome | null;
@@ -52,12 +53,16 @@ function mapFollowUp(row: {
   priority?: PriorityLevel | null; previous_status?: FollowUpEvent["status"] | null;
   system_generated?: boolean | null; credited_user_id?: string | null;
 }): FollowUpEvent {
+  const methods = Array.isArray(row.communication_methods) && row.communication_methods.length > 0
+    ? row.communication_methods
+    : row.communication_method ? [row.communication_method] : undefined
   return {
     id: row.id,
     customerId: row.customer_id,
     taskId: row.task_id ?? undefined,
     followUpBy: row.follow_up_by ?? undefined,
-    communicationMethod: row.communication_method ?? undefined,
+    communicationMethod: row.communication_method ?? methods?.[0] ?? undefined,
+    communicationMethods: methods,
     contactDate: row.contact_date,
     purchaseDate: row.purchase_date ?? null,
     response: row.response,
@@ -151,7 +156,7 @@ async function safeQuery<T = Record<string, unknown>>(sql: Sql, text: string, pa
 }
 
 const FOLLOW_UP_SELECT = `
-  SELECT id, customer_id, task_id, follow_up_by, communication_method,
+  SELECT id, customer_id, task_id, follow_up_by, communication_method, communication_methods,
          contact_date::text AS contact_date, purchase_date::text AS purchase_date,
          response, remarks, next_date::text AS next_date, status, reason_ids,
          created_at::text AS created_at,
@@ -1027,14 +1032,20 @@ export async function saveFollowUpDb(
     sql.query(
       `INSERT INTO follow_up_events (
         id, customer_id, task_id, submission_id, recorded_by, follow_up_by,
-        communication_method, contact_date, purchase_date, response, remarks,
+        communication_method, communication_methods, contact_date, purchase_date, response, remarks,
         next_date, status, reason_ids, created_at,
         authenticated_account, outcome, customer_requirements, next_time,
         next_action, priority, previous_status, system_generated
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16,$17,$18,$19,$20,$21,$22,false)`,
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14,$15::jsonb,$16,$17,$18,$19,$20,$21,$22,$23,false)`,
       [
         id, customerId, taskId, submissionId ?? null, recordedByUserId, data.followUpBy,
-        data.communicationMethod, data.contactDate, account.activity.last, data.response,
+        data.communicationMethod,
+        JSON.stringify(
+          Array.isArray(data.communicationMethods) && data.communicationMethods.length > 0
+            ? [...new Set(data.communicationMethods)]
+            : [data.communicationMethod],
+        ),
+        data.contactDate, account.activity.last, data.response,
         data.remarks, data.nextDate || null, data.status, JSON.stringify(reasonIds), createdAt,
         actorAccount, outcome ?? null, customerRequirements, nextTime,
         nextAction, priority, previousStatus,
@@ -1058,7 +1069,12 @@ export async function saveFollowUpDb(
       [
         customerId, recordedByUserId, actorAccount, data.followUpBy,
         JSON.stringify({
-          eventId: id, method: data.communicationMethod, response: data.response,
+          eventId: id,
+          method: data.communicationMethod,
+          methods: Array.isArray(data.communicationMethods) && data.communicationMethods.length > 0
+            ? [...new Set(data.communicationMethods)]
+            : [data.communicationMethod],
+          response: data.response,
           outcome: outcome ?? null, previousStatus, status: data.status,
           nextDate: data.nextDate || null, nextTime, nextAction,
           priority, remarks: data.remarks, customerRequirements,

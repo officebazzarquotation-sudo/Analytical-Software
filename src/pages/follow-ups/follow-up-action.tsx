@@ -125,7 +125,11 @@ export function FollowUpWorkspace({
       : defaultMarketer ? "custom" : ""
   const [person, setPerson] = useState(initialPerson)
   const [customName, setCustomName] = useState(lockedPerson ? "" : (initialPerson === "custom" ? defaultMarketer : ""))
-  const [method, setMethod] = useState<CommunicationMethod | "">("")
+  const [method, setMethods] = useState<CommunicationMethod[]>([])
+  const toggleMethod = (option: CommunicationMethod) => {
+    setMethods(prev => prev.includes(option) ? prev.filter(m => m !== option) : [...prev, option])
+    setFieldErrors(prev => prev.communicationMethod ? { ...prev, communicationMethod: "" } : prev)
+  }
   const [outcome, setOutcome] = useState<FollowUpOutcome | "">("")
   const [contactDate, setContactDate] = useState(today)
   const [status, setStatus] = useState<typeof FOLLOW_UP_STATUSES[number]>("Contacted")
@@ -151,7 +155,7 @@ export function FollowUpWorkspace({
   const discardButton = useRef<HTMLButtonElement>(null)
 
   const contactDirty = mobileText !== mobileBefore.join("\n") || emailText.trim() !== (row.customer.email ?? "").trim()
-  const dirty = Boolean(method || outcome || requirements || remarks || nextDate || nextTime || contactDate !== today || contactDirty)
+  const dirty = Boolean(method.length > 0 || outcome || requirements || remarks || nextDate || nextTime || contactDate !== today || contactDirty)
   const events = useMemo(() => state.followUps.filter(event => event.customerId === row.customer.id), [state.followUps, row.customer.id])
   const reasonDetails = useMemo(() => showReasons ? presentReasons(row, account.purchase) : [], [showReasons, row, account])
   const last = events.at(-1)
@@ -243,14 +247,14 @@ export function FollowUpWorkspace({
     const followUpBy = (lockedPerson || (person === "custom" ? customName : person)).trim()
     const creditedStaff = isOwner ? staffDirectory.find(m => m.name.toLowerCase() === followUpBy.toLowerCase()) : undefined
     if (!followUpBy) errors.followUpBy = "Select a person or enter a name."
-    if (!method) errors.communicationMethod = "Select a communication method."
+    if (method.length === 0) errors.communicationMethod = "Select at least one communication method."
     if (!outcome) errors.outcome = "Select a follow-up outcome."
     if (!contactDate || contactDate > today) errors.contactDate = "Contact date cannot be in the future."
     if (status === "Scheduled" && !nextDate) errors.nextDate = "Enter a next follow-up date."
     if (status === "Scheduled" && nextDate && nextDate < today) errors.nextDate = "Choose today or a future follow-up date."
     if (status === "Pending") errors.status = "Choose Contacted, Scheduled, or Completed when saving."
     setFieldErrors(errors)
-    if (Object.keys(errors).length > 0 || !outcome || !method) return
+    if (Object.keys(errors).length > 0 || !outcome || method.length === 0) return
 
     let mobileEditObj: { before: string[]; after: string[] } | undefined
     if (mobileText !== mobileBefore.join("\n")) {
@@ -274,7 +278,8 @@ export function FollowUpWorkspace({
         purchaseDate,
         {
           followUpBy,
-          communicationMethod: method,
+          communicationMethod: method[0],
+          communicationMethods: method,
           contactDate,
           response: legacyResponse,
           remarks: remarks.trim(),
@@ -482,9 +487,9 @@ export function FollowUpWorkspace({
               </Field>}
 
               <fieldset className="contact-methods" aria-invalid={Boolean(fieldErrors.communicationMethod)}>
-                <legend>Communication Method</legend>
+                <legend>Communication Method <small className="cell-note">(select one or more)</small></legend>
                 <div>{COMMUNICATION_METHODS.map(option => <label key={option}>
-                  <input type="radio" name={formId + "-method"} value={option} checked={method === option} onChange={() => setMethod(option)} />
+                  <input type="checkbox" name={formId + "-method"} value={option} checked={method.includes(option)} onChange={() => toggleMethod(option)} />
                   <MethodLabel method={option} />
                 </label>)}</div>
                 {fieldErrors.communicationMethod && <small className="field-error">{fieldErrors.communicationMethod}</small>}

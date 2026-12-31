@@ -26,6 +26,7 @@ import {
   mapLegacyResponseToOutcome,
   type CustomerSegment,
 } from "@/domain/follow-ups/v2"
+import { eventCommunicationMethods } from "@/domain/types"
 import { FollowUpCoverage } from "./follow-up-coverage"
 
 type PeriodMode = "today" | "yesterday" | "week" | "month" | "fy" | "custom"
@@ -202,8 +203,8 @@ export function FollowUpDashboard() {
   const methodStats = useMemo(() => {
     const counts = { "Phone Call": 0, WhatsApp: 0, Email: 0 }
     for (const ev of eventsInRange) {
-      if (ev.communicationMethod && ev.communicationMethod in counts) {
-        counts[ev.communicationMethod]++
+      for (const m of eventCommunicationMethods(ev)) {
+        counts[m]++
       }
     }
     const total = counts["Phone Call"] + counts.WhatsApp + counts.Email

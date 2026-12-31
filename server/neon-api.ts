@@ -27,7 +27,7 @@ import {
   loadV3BootstrapSlice,
   markUserNotificationsReadDb,
 } from "./v3-db"
-import { FOLLOW_UP_OUTCOMES, PRIORITY_LEVELS, PROSPECT_REASONS, VERIFICATION_STATUSES } from "../src/domain/types"
+import { COMMUNICATION_METHODS, FOLLOW_UP_OUTCOMES, PRIORITY_LEVELS, PROSPECT_REASONS, VERIFICATION_STATUSES } from "../src/domain/types"
 import { runOwnerAiChat } from "./ai-rag"
 import { runStaffFollowUpAiChat } from "./staff-ai-rag"
 
@@ -505,6 +505,14 @@ export async function handleNeonApi(
             ? v2Extra as Record<string, unknown>
             : undefined
           const form = { ...(rawForm as FollowUpInput) }
+          if (Array.isArray(form.communicationMethods) && form.communicationMethods.length > 0) {
+            const parsedMethods = z.array(z.enum(COMMUNICATION_METHODS)).min(1).max(3).parse(form.communicationMethods)
+            form.communicationMethods = [...new Set(parsedMethods)]
+            form.communicationMethod = form.communicationMethods[0]
+          } else {
+            form.communicationMethod = z.enum(COMMUNICATION_METHODS).parse(form.communicationMethod)
+            form.communicationMethods = [form.communicationMethod]
+          }
 
           // Shared customer follow-up list: all authorised staff can update any customer.
           // Individual staff logins remain strictly locked to their own Follow-up By identity.

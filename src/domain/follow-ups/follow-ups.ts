@@ -17,6 +17,7 @@ export function parseMobileNumbers(text: string) {
 export const followUpSchema = (today: string) => z.object({
   followUpBy: z.string({ error: "Select a person." }).trim().min(1, "Select a person or enter a name.").max(100, "Use 100 characters or fewer."),
   communicationMethod: z.enum(COMMUNICATION_METHODS, { error: "Select a communication method." }),
+  communicationMethods: z.array(z.enum(COMMUNICATION_METHODS)).min(1, "Select at least one communication method.").max(3).optional(),
   contactDate: z.iso.date({ error: "Enter a valid contact date." }).refine(date => date <= today, "Contact date cannot be in the future."),
   response: z.enum(RESPONSES, { error: "Select a customer response." }),
   remarks: z.string().trim().max(500, "Use 500 characters or fewer."),

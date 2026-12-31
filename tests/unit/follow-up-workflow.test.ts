@@ -3,7 +3,7 @@ import { createDemoState, makeInvoice } from "../../src/data/demo/seed"
 import { calculateActivity } from "../../src/domain/customer-activity/activity"
 import { buildFollowUp, callbackFilter, completedTodayRows, followUpQueues, followUpSchema } from "../../src/domain/follow-ups/follow-ups"
 import { actionForResponse, actionOutcome, operationalTabs, recommendedAction, responseWorkflow } from "../../src/domain/follow-ups/workflow"
-import type { FollowUpEvent } from "../../src/domain/types"
+import { eventCommunicationMethods, type FollowUpEvent } from "../../src/domain/types"
 
 const today = "2026-12-07"
 const customer = createDemoState().customers[0]
@@ -93,4 +93,20 @@ it("does not generate overdue purchase follow-ups during grace and keeps manual 
   const day9 = calculateActivity(purchases, "2026-10-01")
   expect(buildFollowUp(customer, day9, [], "2026-10-01").reasons.map(reason => reason.id))
     .toEqual(generated.reasons.map(reason => reason.id))
+})
+
+it("supports multi-select communication methods while staying backward compatible with legacy events", () => {
+  const schema = followUpSchema(today)
+  const parsed = schema.parse({
+    ...attempt,
+    status: "Contacted",
+    communicationMethod: "Phone Call",
+    communicationMethods: ["Phone Call", "WhatsApp", "Email"],
+  })
+  expect(parsed.communicationMethods).toEqual(["Phone Call", "WhatsApp", "Email"])
+  expect(eventCommunicationMethods(parsed)).toEqual(["Phone Call", "WhatsApp", "Email"])
+  expect(eventCommunicationMethods({ communicationMethod: "WhatsApp" })).toEqual(["WhatsApp"])
+  expect(eventCommunicationMethods({ communicationMethod: "Phone Call", communicationMethods: ["Phone Call", "WhatsApp", "Phone Call"] }))
+    .toEqual(["Phone Call", "WhatsApp"])
+  expect(schema.safeParse({ ...attempt, status: "Contacted", communicationMethods: [] }).success).toBe(false)
 })

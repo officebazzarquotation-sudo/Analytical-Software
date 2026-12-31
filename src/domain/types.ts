@@ -252,6 +252,7 @@ export interface FollowUpAuditEntry {
 export interface FollowUpInput {
   followUpBy: string
   communicationMethod: CommunicationMethod
+  communicationMethods?: CommunicationMethod[]
   contactDate: string
   response: typeof RESPONSES[number]
   remarks: string
@@ -267,6 +268,7 @@ export interface FollowUpInput {
 export interface FollowUpEvent extends Omit<FollowUpInput, "followUpBy" | "communicationMethod"> {
   followUpBy?: string
   communicationMethod?: CommunicationMethod
+  communicationMethods?: CommunicationMethod[]
   taskId?: string
   createdAt?: string
   id: string
@@ -277,6 +279,20 @@ export interface FollowUpEvent extends Omit<FollowUpInput, "followUpBy" | "commu
   creditedUserId?: string
   previousStatus?: typeof FOLLOW_UP_STATUSES[number]
   systemGenerated?: boolean
+}
+
+export function eventCommunicationMethods(
+  event?: Pick<FollowUpEvent, "communicationMethod" | "communicationMethods"> | null,
+): CommunicationMethod[] {
+  if (!event) return []
+  const allowed = new Set<string>(COMMUNICATION_METHODS)
+  const list = Array.isArray(event.communicationMethods)
+    ? event.communicationMethods.filter((m): m is CommunicationMethod => allowed.has(m))
+    : []
+  if (list.length > 0) return [...new Set(list)]
+  return event.communicationMethod && allowed.has(event.communicationMethod)
+    ? [event.communicationMethod]
+    : []
 }
 
 export interface Settings {
