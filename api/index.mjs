@@ -20251,7 +20251,7 @@ async function getSessionUser(sql, request) {
   if (!token) return null;
   const tokenHash = hashToken(token);
   const rows = await sql.query(
-    `SELECT u.id, u.name, u.email, u.role, u.active
+    `SELECT u.id, u.name, u.email, u.role, u.active, u.theme_preference
        FROM user_sessions s
        JOIN app_users u ON u.id = s.user_id
       WHERE s.token_hash = $1
@@ -20262,7 +20262,14 @@ async function getSessionUser(sql, request) {
   );
   const row = rows[0];
   if (!row) return null;
-  return { id: row.id, name: row.name, email: row.email, role: row.role, active: row.active };
+  return {
+    id: row.id,
+    name: row.name,
+    email: row.email,
+    role: row.role,
+    active: row.active,
+    ...row.theme_preference === "light" || row.theme_preference === "dark" ? { theme: row.theme_preference } : {}
+  };
 }
 async function deleteSession(sql, request) {
   const token = parseCookies(request.headers.cookie)[SESSION_COOKIE];
@@ -20363,6 +20370,7 @@ var mobileNumbersSchema = external_exports.array(external_exports.string().trim(
 var followUpSchema = (today) => external_exports.object({
   followUpBy: external_exports.string({ error: "Select a person." }).trim().min(1, "Select a person or enter a name.").max(100, "Use 100 characters or fewer."),
   communicationMethod: external_exports.enum(COMMUNICATION_METHODS, { error: "Select a communication method." }),
+  communicationMethods: external_exports.array(external_exports.enum(COMMUNICATION_METHODS)).min(1, "Select at least one communication method.").max(3).optional(),
   contactDate: external_exports.iso.date({ error: "Enter a valid contact date." }).refine((date5) => date5 <= today, "Contact date cannot be in the future."),
   response: external_exports.enum(RESPONSES, { error: "Select a customer response." }),
   remarks: external_exports.string().trim().max(500, "Use 500 characters or fewer."),
@@ -21013,12 +21021,14 @@ function mapCustomer(row) {
   };
 }
 function mapFollowUp(row) {
+  const methods = Array.isArray(row.communication_methods) && row.communication_methods.length > 0 ? row.communication_methods : row.communication_method ? [row.communication_method] : void 0;
   return {
     id: row.id,
     customerId: row.customer_id,
     taskId: row.task_id ?? void 0,
     followUpBy: row.follow_up_by ?? void 0,
-    communicationMethod: row.communication_method ?? void 0,
+    communicationMethod: row.communication_method ?? methods?.[0] ?? void 0,
+    communicationMethods: methods,
     contactDate: row.contact_date,
     purchaseDate: row.purchase_date ?? null,
     response: row.response,
@@ -21092,7 +21102,7 @@ async function safeQuery(sql, text2, params) {
   }
 }
 var FOLLOW_UP_SELECT = `
-  SELECT id, customer_id, task_id, follow_up_by, communication_method,
+  SELECT id, customer_id, task_id, follow_up_by, communication_method, communication_methods,
          contact_date::text AS contact_date, purchase_date::text AS purchase_date,
          response, remarks, next_date::text AS next_date, status, reason_ids,
          created_at::text AS created_at,
@@ -21121,12 +21131,31 @@ async function loadFollowUpEvents(sql, customerId) {
 }
 async function loadCustomerRows(sql, customerId) {
   try {
-    const text2 = customerId ? `SELECT id, name, city, email, mobile_numbers FROM customers WHERE id = $1` : `SELECT id, name, city, email, mobile_numbers FROM customers ORDER BY name`;
+    const text2 = customerId ? `SELECT c.id, c.name, c.city,
+                COALESCE(NULLIF(trim(ec.email), ''), NULLIF(trim(c.email), ''), '') AS email,
+                c.mobile_numbers
+           FROM customers c
+           LEFT JOIN email_contacts ec ON ec.customer_id = c.id
+          WHERE c.id = $1` : `SELECT c.id, c.name, c.city,
+                COALESCE(NULLIF(trim(ec.email), ''), NULLIF(trim(c.email), ''), '') AS email,
+                c.mobile_numbers
+           FROM customers c
+           LEFT JOIN email_contacts ec ON ec.customer_id = c.id
+          ORDER BY c.name`;
     return await sql.query(text2, customerId ? [customerId] : void 0);
   } catch (err) {
-    if (err?.code === "42703") {
-      const text2 = customerId ? `SELECT id, name, city, mobile_numbers FROM customers WHERE id = $1` : `SELECT id, name, city, mobile_numbers FROM customers ORDER BY name`;
-      return await sql.query(text2, customerId ? [customerId] : void 0);
+    const code = err?.code;
+    if (code === "42P01" || code === "42703") {
+      try {
+        const text2 = customerId ? `SELECT id, name, city, email, mobile_numbers FROM customers WHERE id = $1` : `SELECT id, name, city, email, mobile_numbers FROM customers ORDER BY name`;
+        return await sql.query(text2, customerId ? [customerId] : void 0);
+      } catch (innerErr) {
+        if (innerErr?.code === "42703") {
+          const text2 = customerId ? `SELECT id, name, city, mobile_numbers FROM customers WHERE id = $1` : `SELECT id, name, city, mobile_numbers FROM customers ORDER BY name`;
+          return await sql.query(text2, customerId ? [customerId] : void 0);
+        }
+        throw innerErr;
+      }
     }
     throw err;
   }
@@ -21824,11 +21853,11 @@ async function saveFollowUpDb(sql, role, recordedByUserId, customerId, purchaseD
     sql.query(
       `INSERT INTO follow_up_events (
         id, customer_id, task_id, submission_id, recorded_by, follow_up_by,
-        communication_method, contact_date, purchase_date, response, remarks,
+        communication_method, communication_methods, contact_date, purchase_date, response, remarks,
         next_date, status, reason_ids, created_at,
         authenticated_account, outcome, customer_requirements, next_time,
         next_action, priority, previous_status, system_generated
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,$16,$17,$18,$19,$20,$21,$22,false)`,
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14,$15::jsonb,$16,$17,$18,$19,$20,$21,$22,$23,false)`,
       [
         id,
         customerId,
@@ -21837,6 +21866,9 @@ async function saveFollowUpDb(sql, role, recordedByUserId, customerId, purchaseD
         recordedByUserId,
         data.followUpBy,
         data.communicationMethod,
+        JSON.stringify(
+          Array.isArray(data.communicationMethods) && data.communicationMethods.length > 0 ? [...new Set(data.communicationMethods)] : [data.communicationMethod]
+        ),
         data.contactDate,
         account.activity.last,
         data.response,
@@ -21877,6 +21909,7 @@ async function saveFollowUpDb(sql, role, recordedByUserId, customerId, purchaseD
         JSON.stringify({
           eventId: id,
           method: data.communicationMethod,
+          methods: Array.isArray(data.communicationMethods) && data.communicationMethods.length > 0 ? [...new Set(data.communicationMethods)] : [data.communicationMethod],
           response: data.response,
           outcome: outcome ?? null,
           previousStatus,
@@ -22134,6 +22167,170 @@ async function loadCustomerAuditLogDb(sql, customerId) {
     [customerId]
   );
   return { entries: rows.map(mapAuditRow) };
+}
+function parseEmailContactNotes(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return { person: "", tier: "", cat: "", alt: [] };
+  try {
+    const parsed = JSON.parse(raw);
+    return {
+      person: typeof parsed.person === "string" ? parsed.person.trim() : "",
+      tier: typeof parsed.tier === "string" ? parsed.tier.trim() : "",
+      cat: typeof parsed.cat === "string" ? parsed.cat.trim() : "",
+      alt: Array.isArray(parsed.alt) ? parsed.alt.filter((e) => typeof e === "string" && e.includes("@")) : []
+    };
+  } catch {
+    return { person: "", tier: "", cat: "", alt: [] };
+  }
+}
+async function loadCustomerEmailContextDb(sql, customerId, checkEmail) {
+  const customerRows = await loadCustomerRows(sql, customerId);
+  const customer = customerRows[0];
+  if (!customer) throw new Error("Customer was not found.");
+  const ecRows = await safeQuery(
+    sql,
+    `SELECT email, notes FROM email_contacts WHERE customer_id = $1 LIMIT 1`,
+    [customerId]
+  );
+  const meta3 = parseEmailContactNotes(ecRows[0]?.notes);
+  const email3 = (ecRows[0]?.email ?? customer.email ?? "").trim().toLowerCase();
+  const targetEmail = (checkEmail?.trim() || email3).toLowerCase();
+  let unsubscribed = false;
+  if (targetEmail) {
+    const unsubRows = await safeQuery(
+      sql,
+      `SELECT id FROM email_unsubscribes WHERE normalized_email = $1 LIMIT 1`,
+      [targetEmail]
+    );
+    unsubscribed = unsubRows.length > 0;
+  }
+  let recentEmail = null;
+  const recentRows = await safeQuery(
+    sql,
+    `SELECT to_char(created_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS sent_date,
+            recipient_email
+       FROM email_logs
+      WHERE (customer_id = $1 OR ($2 <> '' AND lower(recipient_email) = $2))
+        AND status = 'sent'
+        AND created_at >= now() - interval '7 days'
+      ORDER BY created_at DESC
+      LIMIT 1`,
+    [customerId, targetEmail]
+  );
+  if (recentRows[0]) {
+    recentEmail = { date: recentRows[0].sent_date, email: recentRows[0].recipient_email };
+  }
+  const zohoConfigured = Boolean(process.env.ZOHO_EMAIL?.trim() && process.env.ZOHO_APP_PASSWORD?.trim());
+  return {
+    customerId,
+    email: email3,
+    altEmails: meta3.alt,
+    contactPerson: meta3.person,
+    valueTier: meta3.tier,
+    valueCategory: meta3.cat,
+    unsubscribed,
+    recentEmail,
+    zohoConfigured
+  };
+}
+async function saveCustomerEmailDb(sql, customerId, email3) {
+  const customerRows = await loadCustomerRows(sql, customerId);
+  if (!customerRows[0]) throw new Error("Customer was not found.");
+  const cleanEmail = email3.trim().toLowerCase();
+  await sql.query(
+    `INSERT INTO email_contacts (customer_id, email, normalized_email, source, verified, import_batch_id, notes, updated_by, updated_at)
+     VALUES ($1, $2, $3, 'manual', false, 'manual-followup', '', NULL, now())
+     ON CONFLICT (customer_id) DO UPDATE SET
+       email = EXCLUDED.email,
+       normalized_email = EXCLUDED.normalized_email,
+       source = 'manual',
+       updated_by = NULL,
+       updated_at = now()`,
+    [customerId, cleanEmail, cleanEmail]
+  );
+  await bumpSync(sql);
+  const sync = await getSyncState(sql);
+  return { email: cleanEmail, syncRevision: sync.revision };
+}
+async function logCustomerEmailDb(sql, _role, recordedByUserId, actorAccount, payload) {
+  const customerRows = await loadCustomerRows(sql, payload.customerId);
+  const customerRow = customerRows[0];
+  if (!customerRow) throw new Error("Customer was not found.");
+  const cleanEmail = payload.toEmail.trim().toLowerCase();
+  const cleanSubject = payload.subject.trim().slice(0, 240);
+  const contactDate = businessToday();
+  const eventId = randomUUID2();
+  const createdAt = (/* @__PURE__ */ new Date()).toISOString();
+  const remarks = `Email prepared & opened in mail app to ${cleanEmail} \u2014 Subject: ${cleanSubject}`.slice(0, 500);
+  if (payload.saveEmail) {
+    await sql.query(
+      `INSERT INTO email_contacts (customer_id, email, normalized_email, source, verified, import_batch_id, notes, updated_by, updated_at)
+       VALUES ($1, $2, $3, 'manual', false, 'manual-followup', '', NULL, now())
+       ON CONFLICT (customer_id) DO UPDATE SET
+         email = EXCLUDED.email,
+         normalized_email = EXCLUDED.normalized_email,
+         source = 'manual',
+         updated_by = NULL,
+         updated_at = now()`,
+      [payload.customerId, cleanEmail, cleanEmail]
+    );
+  }
+  await sql.query(
+    `INSERT INTO follow_up_events (
+      id, customer_id, task_id, recorded_by, follow_up_by,
+      communication_method, communication_methods, contact_date, purchase_date, response, remarks,
+      next_date, status, reason_ids, created_at,
+      authenticated_account, outcome, next_action, system_generated, credited_user_id
+    ) VALUES ($1,$2,$3,$4,$5,'Email','["Email"]'::jsonb,$6,$7,'Other',$8,NULL,'Contacted','[]'::jsonb,$9,$10,'Customer Contacted','Email sent via mail app',false,$11)`,
+    [
+      eventId,
+      payload.customerId,
+      eventId,
+      recordedByUserId,
+      payload.followUpBy,
+      contactDate,
+      payload.purchaseDate || null,
+      remarks,
+      createdAt,
+      actorAccount,
+      payload.creditedUserId ?? null
+    ]
+  );
+  await safeQuery(
+    sql,
+    `INSERT INTO email_logs (customer_id, recipient_email, subject, template_slug, provider, status, reason)
+     VALUES ($1, $2, $3, $4, 'dry_run', 'sent', 'opened_in_mail_app')`,
+    [payload.customerId, cleanEmail, cleanSubject, payload.templateKey.slice(0, 80)]
+  );
+  await safeQuery(
+    sql,
+    `INSERT INTO follow_up_audit_log (customer_id, action_type, actor_user_id, actor_account, follow_up_by, details)
+     VALUES ($1, 'follow_up_recorded', $2, $3, $4, $5::jsonb)`,
+    [
+      payload.customerId,
+      recordedByUserId,
+      actorAccount,
+      payload.followUpBy,
+      JSON.stringify({
+        eventId,
+        method: "Email",
+        methods: ["Email"],
+        toEmail: cleanEmail,
+        subject: cleanSubject,
+        templateKey: payload.templateKey,
+        via: "mail_app"
+      })
+    ]
+  );
+  await bumpSync(sql);
+  const [sync, events] = await Promise.all([
+    getSyncState(sql),
+    loadFollowUpEvents(sql)
+  ]);
+  return {
+    syncRevision: sync.revision,
+    followUps: events.map(mapFollowUp),
+    ...payload.saveEmail ? { customer: mapCustomer({ ...customerRow, email: cleanEmail }) } : {}
+  };
 }
 async function loadProductRatesDb(sql, fromDate, toDate) {
   const from = fromDate && /^\d{4}-\d{2}-\d{2}$/.test(fromDate) ? fromDate : null;
@@ -22545,6 +22742,218 @@ async function confirmImportDeletionDb(sql, userId, id, revision) {
   }
   await bumpSync(sql);
 }
+
+// src/domain/follow-ups/email-templates.ts
+var INTERNAL_EMAIL_DOMAIN = "officebazzar.com";
+function isValidCustomerEmail(raw) {
+  const email3 = raw.trim().toLowerCase();
+  if (!email3) return false;
+  if (email3.startsWith(".") || email3.includes("..") || email3.includes(".@") || email3.includes("@.")) return false;
+  return /^[^\s@]+@[^\s@]+\.[a-z]{2,10}$/i.test(email3);
+}
+function isInternalEmail(raw) {
+  const email3 = raw.trim().toLowerCase();
+  return email3.endsWith("@" + INTERNAL_EMAIL_DOMAIN) || email3.includes("@" + INTERNAL_EMAIL_DOMAIN);
+}
+var EMAIL_TEMPLATES = [
+  {
+    key: "current-fy-overdue",
+    label: "Reorder Reminder",
+    categoryLabel: "Current FY Overdue",
+    segment: "current-fy-overdue",
+    description: "Friendly reminder for regular buyers past their 7-day buffer.",
+    subject: "Checking in on your next supply requirement \u2014 {{company}}",
+    body: [
+      "Dear {{greeting}},",
+      "",
+      "Hope you are doing well.",
+      "",
+      "We noticed your last order with {{sender_company}} was on {{last_purchase_date}}. Since your team usually reorders around this time, we wanted to check if you are running low on any office supplies{{products_clause}}.",
+      "",
+      "Please share your requirement list by reply, and we will arrange quick dispatch at your best corporate rates.",
+      "",
+      "Warm regards,",
+      "{{staff_name}}",
+      "{{sender_company}}"
+    ].join("\n")
+  },
+  {
+    key: "reactivation",
+    label: "We Miss You / Reactivation",
+    categoryLabel: "Customer Reactivation",
+    segment: "reactivation",
+    description: "Warm reconnect for previous-year regular buyers.",
+    subject: "We would love to support {{company}} again",
+    body: [
+      "Dear {{greeting}},",
+      "",
+      "It has been a while since we last supplied to {{company}}{{last_order_clause}}, and we truly value the association we had with your team.",
+      "",
+      "We would love to know if there are any upcoming requirements in stationery, housekeeping, pantry, computer consumables, or safety products \u2014 or if you would like us to share our latest updated rate list.",
+      "",
+      "Just reply to this email or give us a call anytime. We are happy to help!",
+      "",
+      "Warm regards,",
+      "{{staff_name}}",
+      "{{sender_company}}"
+    ].join("\n")
+  },
+  {
+    key: "repeat-dev",
+    label: "Repeat Purchase Check-in",
+    categoryLabel: "Repeat Purchase Development",
+    segment: "repeat-dev",
+    description: "Gentle check-in for customers who bought once or twice.",
+    subject: "Hope your last order from {{sender_company}} worked well",
+    body: [
+      "Dear {{greeting}},",
+      "",
+      "Thank you once again for ordering with {{sender_company}}{{last_order_clause}}.",
+      "",
+      "We hope everything reached your team in good condition and met your expectations. Please let us know if you need a refill or any other office essentials \u2014 we supply stationery, housekeeping items, pantry essentials, cartridges, boards, and safety products under one roof.",
+      "",
+      "Warm regards,",
+      "{{staff_name}}",
+      "{{sender_company}}"
+    ].join("\n")
+  },
+  {
+    key: "new-business",
+    label: "Company Introduction & Catalogue",
+    categoryLabel: "New Business Development",
+    segment: "new-business",
+    description: "Introductory email for saved contacts without recorded invoices.",
+    subject: "Office supplies & corporate support for {{company}} \u2014 {{sender_company}}",
+    body: [
+      "Dear {{greeting}},",
+      "",
+      "Greetings from {{sender_company}}!",
+      "",
+      "We supply complete workplace essentials to corporate offices, hospitals, institutions, and factories across Tamil Nadu \u2014 including:",
+      "\u2022 Office Stationery & Copier Paper",
+      "\u2022 Housekeeping & Hygiene Consumables",
+      "\u2022 Pantry Refreshments",
+      "\u2022 Printers, Toners & Computer Consumables",
+      "\u2022 Whiteboards, Notice Boards & Safety Products",
+      "",
+      "If you are the right person to receive our product catalogue and corporate quotation, please reply with your current requirement list and we will gladly assist you.",
+      "",
+      "Warm regards,",
+      "{{staff_name}}",
+      "{{sender_company}}"
+    ].join("\n")
+  },
+  {
+    key: "grace-period",
+    label: "Gentle Upcoming-Stock Note",
+    categoryLabel: "Grace Period",
+    segment: "grace-period",
+    description: "Soft check-in during the 7-day buffer (no overdue wording).",
+    subject: "Quick check-in on your upcoming office supplies, {{company}}",
+    body: [
+      "Dear {{greeting}},",
+      "",
+      "Hope your week is going smoothly.",
+      "",
+      "Just a quick, no-pressure check-in from {{sender_company}} in case your team needs to plan an upcoming restock soon{{products_clause}}. Whenever you are ready, simply reply with your list and we will keep everything ready for timely delivery.",
+      "",
+      "Warm regards,",
+      "{{staff_name}}",
+      "{{sender_company}}"
+    ].join("\n")
+  },
+  {
+    key: "active",
+    label: "Thank-You & Appreciation",
+    categoryLabel: "Active Customers",
+    segment: "active",
+    description: "Relationship note for active customers ordering on time.",
+    subject: "Thank you for partnering with {{sender_company}}, {{company}}",
+    body: [
+      "Dear {{greeting}},",
+      "",
+      "Thank you for continuing to trust {{sender_company}} for your workplace supply needs{{last_order_clause}}.",
+      "",
+      "If there is any new item, bulk requirement, or delivery feedback we can support you with, please feel free to reply anytime \u2014 our team is always glad to help.",
+      "",
+      "Warm regards,",
+      "{{staff_name}}",
+      "{{sender_company}}"
+    ].join("\n")
+  },
+  {
+    key: "quotation-followup",
+    label: "Quotation Follow-up",
+    categoryLabel: "Quotation & Order",
+    description: "Follow up politely after sending or receiving a quotation request.",
+    subject: "Follow-up on our quotation \u2014 {{company}}",
+    body: [
+      "Dear {{greeting}},",
+      "",
+      "Hope you had a chance to review our quotation shared recently for {{company}}.",
+      "",
+      "Please let us know if you need any clarification on specifications, quantities, pricing, or delivery timelines. We will be glad to proceed as soon as we receive your confirmation.",
+      "",
+      "Warm regards,",
+      "{{staff_name}}",
+      "{{sender_company}}"
+    ].join("\n")
+  },
+  {
+    key: "order-confirmation",
+    label: "Order Confirmation & Thanks",
+    categoryLabel: "Quotation & Order",
+    description: "Confirm receipt of an order and reassure timely dispatch.",
+    subject: "Thank you \u2014 your order update from {{sender_company}}",
+    body: [
+      "Dear {{greeting}},",
+      "",
+      "Thank you for confirming your order with {{sender_company}}.",
+      "",
+      "Our team is processing your items and will keep you posted on dispatch and delivery details. Feel free to reply if you have any urgent delivery instructions.",
+      "",
+      "Warm regards,",
+      "{{staff_name}}",
+      "{{sender_company}}"
+    ].join("\n")
+  },
+  {
+    key: "complaint-resolution",
+    label: "Complaint Response / Update",
+    categoryLabel: "Complaint",
+    description: "Prompt, empathetic acknowledgement and resolution follow-up.",
+    subject: "Regarding your recent feedback \u2014 {{company}}",
+    body: [
+      "Dear {{greeting}},",
+      "",
+      "Thank you for bringing your concern to our attention. We sincerely apologize for any inconvenience caused to {{company}}.",
+      "",
+      "We are actively reviewing this and working to resolve it as quickly as possible. Please reply if you would like to share any additional details or photos so we can assist you immediately.",
+      "",
+      "Warm regards,",
+      "{{staff_name}}",
+      "{{sender_company}}"
+    ].join("\n")
+  },
+  {
+    key: "festival-wishes",
+    label: "Festival / New Year Wishes",
+    categoryLabel: "Wishes & Greeting",
+    description: "Warm greeting message for festivals, New Year, or milestones.",
+    subject: "Warm {{occasion}} wishes from {{sender_company}}!",
+    body: [
+      "Dear {{greeting}},",
+      "",
+      "Wishing you and the entire team at {{company}} a very happy and prosperous {{occasion}}!",
+      "",
+      "Thank you for your continued support and partnership with {{sender_company}}. We look forward to serving you in the days ahead.",
+      "",
+      "Warm regards,",
+      "{{staff_name}}",
+      "{{sender_company}}"
+    ].join("\n")
+  }
+];
 
 // server/v3-db.ts
 function isLegacySharedStaff(user) {
@@ -24471,6 +24880,9 @@ var loginSchema = external_exports.object({
   email: loginIdField,
   password: external_exports.string().min(1, "Enter your password.").max(200)
 });
+var themePreferenceSchema = external_exports.object({
+  theme: external_exports.enum(["light", "dark"])
+});
 var createUserSchema = setupSchema.extend({
   role: external_exports.enum(["owner", "staff"])
 });
@@ -24586,7 +24998,7 @@ async function handleNeonApi(request, response, rawPath, options) {
         return;
       }
       const rows = await sql.query(
-        `SELECT id, name, email, role, active, password_hash
+        `SELECT id, name, email, role, active, password_hash, theme_preference
            FROM app_users
           WHERE lower(email) = $1 OR lower(name) = $1 OR lower(id) = $1
           LIMIT 1`,
@@ -24600,7 +25012,14 @@ async function handleNeonApi(request, response, rawPath, options) {
       const token = await createSession(sql, user2.id, String(request.headers["user-agent"] ?? ""));
       setSessionCookie(response, request, token);
       sendJson(request, response, 200, {
-        user: { id: user2.id, name: user2.name, email: user2.email, role: user2.role, active: user2.active }
+        user: {
+          id: user2.id,
+          name: user2.name,
+          email: user2.email,
+          role: user2.role,
+          active: user2.active,
+          ...user2.theme_preference === "light" || user2.theme_preference === "dark" ? { theme: user2.theme_preference } : {}
+        }
       });
       return;
     }
@@ -24617,6 +25036,19 @@ async function handleNeonApi(request, response, rawPath, options) {
     }
     if (method === "GET" && path === "/sync") {
       sendJson(request, response, 200, await getSyncState(sql));
+      return;
+    }
+    if (method === "PATCH" && path === "/auth/theme") {
+      const parsed = themePreferenceSchema.safeParse(await readBody(request));
+      if (!parsed.success) {
+        sendJson(request, response, 400, { error: parsed.error.issues[0].message });
+        return;
+      }
+      await sql.query(
+        `UPDATE app_users SET theme_preference = $2 WHERE id = $1`,
+        [user.id, parsed.data.theme]
+      );
+      sendJson(request, response, 200, { theme: parsed.data.theme });
       return;
     }
     if (method === "POST" && path === "/ai/chat") {
@@ -24654,6 +25086,72 @@ async function handleNeonApi(request, response, rawPath, options) {
       }
       const result = await runStaffFollowUpAiChat(sql, apiKeys, parsed.data.messages);
       sendJson(request, response, 200, result);
+      return;
+    }
+    if (method === "GET" && path.startsWith("/email/context/")) {
+      const url2 = new URL2(rawPath || "/", "http://127.0.0.1");
+      const customerId = decodeURIComponent(path.slice("/email/context/".length));
+      const checkEmail = url2.searchParams.get("email") ?? void 0;
+      const ctx = await loadCustomerEmailContextDb(sql, customerId, checkEmail);
+      sendJson(request, response, 200, ctx);
+      return;
+    }
+    if (method === "POST" && path === "/email/contact") {
+      const parsed = external_exports.object({
+        customerId: external_exports.string().min(1),
+        email: external_exports.string().trim().min(4).max(180)
+      }).safeParse(await readBody(request));
+      if (!parsed.success) {
+        sendJson(request, response, 400, { error: parsed.error.issues[0].message });
+        return;
+      }
+      if (!isValidCustomerEmail(parsed.data.email)) {
+        sendJson(request, response, 400, { error: "Enter a valid company email address." });
+        return;
+      }
+      if (isInternalEmail(parsed.data.email)) {
+        sendJson(request, response, 400, { error: "Internal @officebazzar.com emails cannot be saved as customer contacts." });
+        return;
+      }
+      const result = await saveCustomerEmailDb(sql, parsed.data.customerId, parsed.data.email);
+      sendJson(request, response, 200, result);
+      return;
+    }
+    if (method === "POST" && path === "/email/log") {
+      const parsed = external_exports.object({
+        customerId: external_exports.string().min(1),
+        toEmail: external_exports.string().trim().min(4).max(180),
+        subject: external_exports.string().trim().min(1).max(240),
+        templateKey: external_exports.string().trim().min(1).max(80),
+        followUpBy: external_exports.string().trim().max(100).optional(),
+        saveEmail: external_exports.boolean().optional(),
+        purchaseDate: external_exports.string().nullable().optional()
+      }).safeParse(await readBody(request));
+      if (!parsed.success) {
+        sendJson(request, response, 400, { error: parsed.error.issues[0].message });
+        return;
+      }
+      if (!isValidCustomerEmail(parsed.data.toEmail)) {
+        sendJson(request, response, 400, { error: "Enter a valid recipient email address." });
+        return;
+      }
+      if (isInternalEmail(parsed.data.toEmail)) {
+        sendJson(request, response, 400, { error: "Cannot log emails sent to internal @officebazzar.com addresses." });
+        return;
+      }
+      const followUpBy = isIndividualStaff(user) ? user.name : parsed.data.followUpBy?.trim() || user.name || "Owner";
+      const creditedUserId = isIndividualStaff(user) ? user.id : null;
+      const patch = await logCustomerEmailDb(sql, user.role, user.id, user.name || user.email, {
+        customerId: parsed.data.customerId,
+        toEmail: parsed.data.toEmail,
+        subject: parsed.data.subject,
+        templateKey: parsed.data.templateKey,
+        followUpBy,
+        saveEmail: parsed.data.saveEmail,
+        purchaseDate: parsed.data.purchaseDate ?? null,
+        creditedUserId
+      });
+      sendJson(request, response, 200, { ok: true, patch });
       return;
     }
     if (path === "/users" && method === "GET") {
@@ -24855,6 +25353,14 @@ async function handleNeonApi(request, response, rawPath, options) {
           const cid = identifier.parse(customerId);
           const extraObj = v2Extra && typeof v2Extra === "object" ? v2Extra : void 0;
           const form = { ...rawForm };
+          if (Array.isArray(form.communicationMethods) && form.communicationMethods.length > 0) {
+            const parsedMethods = external_exports.array(external_exports.enum(COMMUNICATION_METHODS)).min(1).max(3).parse(form.communicationMethods);
+            form.communicationMethods = [...new Set(parsedMethods)];
+            form.communicationMethod = form.communicationMethods[0];
+          } else {
+            form.communicationMethod = external_exports.enum(COMMUNICATION_METHODS).parse(form.communicationMethod);
+            form.communicationMethods = [form.communicationMethod];
+          }
           let creditedUserId = null;
           if (isIndividualStaff(user)) {
             form.followUpBy = user.name;

@@ -193,15 +193,36 @@ async function loadFollowUpEvents(sql: Sql, customerId?: string) {
 async function loadCustomerRows(sql: Sql, customerId?: string) {
   try {
     const text = customerId
-      ? `SELECT id, name, city, email, mobile_numbers FROM customers WHERE id = $1`
-      : `SELECT id, name, city, email, mobile_numbers FROM customers ORDER BY name`
+      ? `SELECT c.id, c.name, c.city,
+                COALESCE(NULLIF(trim(ec.email), ''), NULLIF(trim(c.email), ''), '') AS email,
+                c.mobile_numbers
+           FROM customers c
+           LEFT JOIN email_contacts ec ON ec.customer_id = c.id
+          WHERE c.id = $1`
+      : `SELECT c.id, c.name, c.city,
+                COALESCE(NULLIF(trim(ec.email), ''), NULLIF(trim(c.email), ''), '') AS email,
+                c.mobile_numbers
+           FROM customers c
+           LEFT JOIN email_contacts ec ON ec.customer_id = c.id
+          ORDER BY c.name`
     return (await sql.query(text, customerId ? [customerId] : undefined)) as Array<{ id: string; name: string; city: string; email?: string | null; mobile_numbers: string[] | null }>
   } catch (err) {
-    if ((err as { code?: string })?.code === "42703") {
-      const text = customerId
-        ? `SELECT id, name, city, mobile_numbers FROM customers WHERE id = $1`
-        : `SELECT id, name, city, mobile_numbers FROM customers ORDER BY name`
-      return (await sql.query(text, customerId ? [customerId] : undefined)) as Array<{ id: string; name: string; city: string; email?: string | null; mobile_numbers: string[] | null }>
+    const code = (err as { code?: string })?.code
+    if (code === "42P01" || code === "42703") {
+      try {
+        const text = customerId
+          ? `SELECT id, name, city, email, mobile_numbers FROM customers WHERE id = $1`
+          : `SELECT id, name, city, email, mobile_numbers FROM customers ORDER BY name`
+        return (await sql.query(text, customerId ? [customerId] : undefined)) as Array<{ id: string; name: string; city: string; email?: string | null; mobile_numbers: string[] | null }>
+      } catch (innerErr) {
+        if ((innerErr as { code?: string })?.code === "42703") {
+          const text = customerId
+            ? `SELECT id, name, city, mobile_numbers FROM customers WHERE id = $1`
+            : `SELECT id, name, city, mobile_numbers FROM customers ORDER BY name`
+          return (await sql.query(text, customerId ? [customerId] : undefined)) as Array<{ id: string; name: string; city: string; email?: string | null; mobile_numbers: string[] | null }>
+        }
+        throw innerErr
+      }
     }
     throw err
   }
@@ -1417,6 +1438,226 @@ export async function loadCustomerAuditLogDb(sql: Sql, customerId: string) {
     [customerId],
   )
   return { entries: rows.map(mapAuditRow) }
+}
+
+export interface CustomerEmailContextPayload {
+  customerId: string
+  email: string
+  altEmails: string[]
+  contactPerson: string
+  valueTier: string
+  valueCategory: string
+  unsubscribed: boolean
+  recentEmail: { date: string; email: string } | null
+  zohoConfigured: boolean
+}
+
+function parseEmailContactNotes(raw: unknown): { person: string; tier: string; cat: string; alt: string[] } {
+  if (typeof raw !== "string" || !raw.trim()) return { person: "", tier: "", cat: "", alt: [] }
+  try {
+    const parsed = JSON.parse(raw) as { person?: unknown; tier?: unknown; cat?: unknown; alt?: unknown }
+    return {
+      person: typeof parsed.person === "string" ? parsed.person.trim() : "",
+      tier: typeof parsed.tier === "string" ? parsed.tier.trim() : "",
+      cat: typeof parsed.cat === "string" ? parsed.cat.trim() : "",
+      alt: Array.isArray(parsed.alt) ? parsed.alt.filter((e): e is string => typeof e === "string" && e.includes("@")) : [],
+    }
+  } catch {
+    return { person: "", tier: "", cat: "", alt: [] }
+  }
+}
+
+export async function loadCustomerEmailContextDb(
+  sql: Sql,
+  customerId: string,
+  checkEmail?: string,
+): Promise<CustomerEmailContextPayload> {
+  const customerRows = await loadCustomerRows(sql, customerId)
+  const customer = customerRows[0]
+  if (!customer) throw new Error("Customer was not found.")
+
+  const ecRows = await safeQuery<{ email: string; notes: string }>(
+    sql,
+    `SELECT email, notes FROM email_contacts WHERE customer_id = $1 LIMIT 1`,
+    [customerId],
+  )
+  const meta = parseEmailContactNotes(ecRows[0]?.notes)
+  const email = (ecRows[0]?.email ?? customer.email ?? "").trim().toLowerCase()
+  const targetEmail = (checkEmail?.trim() || email).toLowerCase()
+
+  let unsubscribed = false
+  if (targetEmail) {
+    const unsubRows = await safeQuery<{ id: string | number }>(
+      sql,
+      `SELECT id FROM email_unsubscribes WHERE normalized_email = $1 LIMIT 1`,
+      [targetEmail],
+    )
+    unsubscribed = unsubRows.length > 0
+  }
+
+  let recentEmail: { date: string; email: string } | null = null
+  const recentRows = await safeQuery<{ sent_date: string; recipient_email: string }>(
+    sql,
+    `SELECT to_char(created_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS sent_date,
+            recipient_email
+       FROM email_logs
+      WHERE (customer_id = $1 OR ($2 <> '' AND lower(recipient_email) = $2))
+        AND status = 'sent'
+        AND created_at >= now() - interval '7 days'
+      ORDER BY created_at DESC
+      LIMIT 1`,
+    [customerId, targetEmail],
+  )
+  if (recentRows[0]) {
+    recentEmail = { date: recentRows[0].sent_date, email: recentRows[0].recipient_email }
+  }
+
+  const zohoConfigured = Boolean(process.env.ZOHO_EMAIL?.trim() && process.env.ZOHO_APP_PASSWORD?.trim())
+  return {
+    customerId,
+    email,
+    altEmails: meta.alt,
+    contactPerson: meta.person,
+    valueTier: meta.tier,
+    valueCategory: meta.cat,
+    unsubscribed,
+    recentEmail,
+    zohoConfigured,
+  }
+}
+
+export async function saveCustomerEmailDb(
+  sql: Sql,
+  customerId: string,
+  email: string,
+): Promise<{ email: string; syncRevision: string }> {
+  const customerRows = await loadCustomerRows(sql, customerId)
+  if (!customerRows[0]) throw new Error("Customer was not found.")
+  const cleanEmail = email.trim().toLowerCase()
+
+  // Keep updated_by NULL because email_contacts.updated_by references email_users(id).
+  await sql.query(
+    `INSERT INTO email_contacts (customer_id, email, normalized_email, source, verified, import_batch_id, notes, updated_by, updated_at)
+     VALUES ($1, $2, $3, 'manual', false, 'manual-followup', '', NULL, now())
+     ON CONFLICT (customer_id) DO UPDATE SET
+       email = EXCLUDED.email,
+       normalized_email = EXCLUDED.normalized_email,
+       source = 'manual',
+       updated_by = NULL,
+       updated_at = now()`,
+    [customerId, cleanEmail, cleanEmail],
+  )
+  await bumpSync(sql)
+  const sync = await getSyncState(sql)
+  return { email: cleanEmail, syncRevision: sync.revision }
+}
+
+export async function logCustomerEmailDb(
+  sql: Sql,
+  _role: UserRole,
+  recordedByUserId: string,
+  actorAccount: string,
+  payload: {
+    customerId: string
+    toEmail: string
+    subject: string
+    templateKey: string
+    followUpBy: string
+    saveEmail?: boolean
+    purchaseDate?: string | null
+    creditedUserId?: string | null
+  },
+) {
+  const customerRows = await loadCustomerRows(sql, payload.customerId)
+  const customerRow = customerRows[0]
+  if (!customerRow) throw new Error("Customer was not found.")
+
+  const cleanEmail = payload.toEmail.trim().toLowerCase()
+  const cleanSubject = payload.subject.trim().slice(0, 240)
+  const contactDate = businessToday()
+  const eventId = randomUUID()
+  const createdAt = new Date().toISOString()
+  const remarks = `Email prepared & opened in mail app to ${cleanEmail} — Subject: ${cleanSubject}`.slice(0, 500)
+
+  if (payload.saveEmail) {
+    await sql.query(
+      `INSERT INTO email_contacts (customer_id, email, normalized_email, source, verified, import_batch_id, notes, updated_by, updated_at)
+       VALUES ($1, $2, $3, 'manual', false, 'manual-followup', '', NULL, now())
+       ON CONFLICT (customer_id) DO UPDATE SET
+         email = EXCLUDED.email,
+         normalized_email = EXCLUDED.normalized_email,
+         source = 'manual',
+         updated_by = NULL,
+         updated_at = now()`,
+      [payload.customerId, cleanEmail, cleanEmail],
+    )
+  }
+
+  await sql.query(
+    `INSERT INTO follow_up_events (
+      id, customer_id, task_id, recorded_by, follow_up_by,
+      communication_method, communication_methods, contact_date, purchase_date, response, remarks,
+      next_date, status, reason_ids, created_at,
+      authenticated_account, outcome, next_action, system_generated, credited_user_id
+    ) VALUES ($1,$2,$3,$4,$5,'Email','["Email"]'::jsonb,$6,$7,'Other',$8,NULL,'Contacted','[]'::jsonb,$9,$10,'Customer Contacted','Email sent via mail app',false,$11)`,
+    [
+      eventId,
+      payload.customerId,
+      eventId,
+      recordedByUserId,
+      payload.followUpBy,
+      contactDate,
+      payload.purchaseDate || null,
+      remarks,
+      createdAt,
+      actorAccount,
+      payload.creditedUserId ?? null,
+    ],
+  )
+
+  // Log in shared email_logs table (provider='dry_run', status='sent' obeys CHECK constraint
+  // and keeps the 7-day cooldown aligned with Mail-Automation).
+  await safeQuery(
+    sql,
+    `INSERT INTO email_logs (customer_id, recipient_email, subject, template_slug, provider, status, reason)
+     VALUES ($1, $2, $3, $4, 'dry_run', 'sent', 'opened_in_mail_app')`,
+    [payload.customerId, cleanEmail, cleanSubject, payload.templateKey.slice(0, 80)],
+  )
+
+  await safeQuery(
+    sql,
+    `INSERT INTO follow_up_audit_log (customer_id, action_type, actor_user_id, actor_account, follow_up_by, details)
+     VALUES ($1, 'follow_up_recorded', $2, $3, $4, $5::jsonb)`,
+    [
+      payload.customerId,
+      recordedByUserId,
+      actorAccount,
+      payload.followUpBy,
+      JSON.stringify({
+        eventId,
+        method: "Email",
+        methods: ["Email"],
+        toEmail: cleanEmail,
+        subject: cleanSubject,
+        templateKey: payload.templateKey,
+        via: "mail_app",
+      }),
+    ],
+  )
+
+  await bumpSync(sql)
+  const [sync, events] = await Promise.all([
+    getSyncState(sql),
+    loadFollowUpEvents(sql),
+  ])
+
+  return {
+    syncRevision: sync.revision,
+    followUps: events.map(mapFollowUp),
+    ...(payload.saveEmail
+      ? { customer: mapCustomer({ ...customerRow, email: cleanEmail }) }
+      : {}),
+  }
 }
 
 export interface StaffProductRateRow {

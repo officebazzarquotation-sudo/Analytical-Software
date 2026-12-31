@@ -35,6 +35,7 @@ import {
 } from "@/domain/types"
 import { FollowUpReasonDetails, presentReasons, useReasonPresentation } from "./follow-up-reasons"
 import { MethodLabel } from "./contact-attribution"
+import { EmailComposer } from "./email-composer"
 import { ConversationHistory, PurchaseHistory } from "./workspace-history"
 
 export type WorkspaceEntry = "record" | "reasons" | "purchase" | "history"
@@ -112,6 +113,7 @@ export function FollowUpWorkspace({
   const [mobileText, setMobileText] = useState(() => mobileBefore.join("\n"))
   const [emailText, setEmailText] = useState(() => row.customer.email ?? "")
   const [editContact, setEditContact] = useState(false)
+  const [emailOpen, setEmailOpen] = useState(false)
   const [contactError, setContactError] = useState("")
   const [feedback, setFeedback] = useState("")
 
@@ -366,8 +368,10 @@ export function FollowUpWorkspace({
           {email && <span className="inline-actions">
             <span>{email}</span>
             <Button type="button" variant="ghost" size="icon-xs" title="Copy email" aria-label={"Copy " + email} onClick={() => void copyText(email, "Email address")}><Copy /></Button>
-            <a className="v2-shortcut" href={"mailto:" + email} title="Email"><Mail size={13} aria-hidden="true" />Email</a>
           </span>}
+          <button type="button" className="v2-shortcut" onClick={() => setEmailOpen(true)} title={email ? "Compose email" : "Compose email (enter manually)"}>
+            <Mail size={13} aria-hidden="true" />Email
+          </button>
           <Button type="button" variant="ghost" size="icon-xs" title="Edit contact info" aria-label="Edit mobile and email" aria-expanded={editContact} onClick={() => setEditContact(!editContact)}><Pencil /></Button>
         </div>
 
@@ -564,5 +568,17 @@ export function FollowUpWorkspace({
         </div>}
       </footer>
     </DialogContent>
+    {emailOpen && (
+      <EmailComposer
+        customerId={row.customer.id}
+        companyName={row.customer.name}
+        initialEmail={email}
+        record={record}
+        staffName={lockedPerson || (person === "custom" ? customName : person) || authUser?.name || ""}
+        senderCompany={state.settings.companyName || "Office Bazzar"}
+        onClose={() => setEmailOpen(false)}
+        onLogged={msg => setFeedback(msg)}
+      />
+    )}
   </Dialog>
 }

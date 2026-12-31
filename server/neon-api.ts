@@ -16,12 +16,13 @@ import {
 } from "./auth"
 import {
   applyWorkbookToNeon, confirmImportDeletionDb, getSyncState,
-  loadBootstrapState, loadCustomerAuditLogDb, loadInvoicesChunk, loadItemsChunk,
-  loadProductRateHistoryDb, loadProductRatesDb, loadWorkspaceState,
+  loadBootstrapState, loadCustomerAuditLogDb, loadCustomerEmailContextDb, loadInvoicesChunk, loadItemsChunk,
+  loadProductRateHistoryDb, loadProductRatesDb, loadWorkspaceState, logCustomerEmailDb,
   markNotificationsReadDb, overrideCustomerPriorityDb, previewImportDeletionDb,
-  saveCustomerContactDb, saveCustomerMobilesDb, saveFollowUpDb, saveFollowUpV2ConfigDb,
+  saveCustomerContactDb, saveCustomerEmailDb, saveCustomerMobilesDb, saveFollowUpDb, saveFollowUpV2ConfigDb,
   saveProductDb, saveSettingsDb, updateCustomerVerificationDb,
 } from "./neon-db"
+import { isInternalEmail, isValidCustomerEmail } from "../src/domain/follow-ups/email-templates"
 import {
   isIndividualStaff,
   loadV3BootstrapSlice,
@@ -295,6 +296,76 @@ export async function handleNeonApi(
       }
       const result = await runStaffFollowUpAiChat(sql, apiKeys, parsed.data.messages)
       sendJson(request, response, 200, result)
+      return
+    }
+
+    // Email composer context, save manual company email, and log sent/opened email
+    if (method === "GET" && path.startsWith("/email/context/")) {
+      const url = new URL(rawPath || "/", "http://127.0.0.1")
+      const customerId = decodeURIComponent(path.slice("/email/context/".length))
+      const checkEmail = url.searchParams.get("email") ?? undefined
+      const ctx = await loadCustomerEmailContextDb(sql, customerId, checkEmail)
+      sendJson(request, response, 200, ctx)
+      return
+    }
+
+    if (method === "POST" && path === "/email/contact") {
+      const parsed = z.object({
+        customerId: z.string().min(1),
+        email: z.string().trim().min(4).max(180),
+      }).safeParse(await readBody(request))
+      if (!parsed.success) {
+        sendJson(request, response, 400, { error: parsed.error.issues[0].message })
+        return
+      }
+      if (!isValidCustomerEmail(parsed.data.email)) {
+        sendJson(request, response, 400, { error: "Enter a valid company email address." })
+        return
+      }
+      if (isInternalEmail(parsed.data.email)) {
+        sendJson(request, response, 400, { error: "Internal @officebazzar.com emails cannot be saved as customer contacts." })
+        return
+      }
+      const result = await saveCustomerEmailDb(sql, parsed.data.customerId, parsed.data.email)
+      sendJson(request, response, 200, result)
+      return
+    }
+
+    if (method === "POST" && path === "/email/log") {
+      const parsed = z.object({
+        customerId: z.string().min(1),
+        toEmail: z.string().trim().min(4).max(180),
+        subject: z.string().trim().min(1).max(240),
+        templateKey: z.string().trim().min(1).max(80),
+        followUpBy: z.string().trim().max(100).optional(),
+        saveEmail: z.boolean().optional(),
+        purchaseDate: z.string().nullable().optional(),
+      }).safeParse(await readBody(request))
+      if (!parsed.success) {
+        sendJson(request, response, 400, { error: parsed.error.issues[0].message })
+        return
+      }
+      if (!isValidCustomerEmail(parsed.data.toEmail)) {
+        sendJson(request, response, 400, { error: "Enter a valid recipient email address." })
+        return
+      }
+      if (isInternalEmail(parsed.data.toEmail)) {
+        sendJson(request, response, 400, { error: "Cannot log emails sent to internal @officebazzar.com addresses." })
+        return
+      }
+      const followUpBy = isIndividualStaff(user) ? user.name : (parsed.data.followUpBy?.trim() || user.name || "Owner")
+      const creditedUserId = isIndividualStaff(user) ? user.id : null
+      const patch = await logCustomerEmailDb(sql, user.role, user.id, user.name || user.email, {
+        customerId: parsed.data.customerId,
+        toEmail: parsed.data.toEmail,
+        subject: parsed.data.subject,
+        templateKey: parsed.data.templateKey,
+        followUpBy,
+        saveEmail: parsed.data.saveEmail,
+        purchaseDate: parsed.data.purchaseDate ?? null,
+        creditedUserId,
+      })
+      sendJson(request, response, 200, { ok: true, patch })
       return
     }
 

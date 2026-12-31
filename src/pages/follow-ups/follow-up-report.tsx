@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useRef, useState } from "react"
 import type { ColumnDef } from "@tanstack/react-table"
 import { useSearchParams } from "react-router-dom"
-import { BookOpen, Copy, Pencil, SlidersHorizontal } from "lucide-react"
+import { BookOpen, Copy, Mail, Pencil, SlidersHorizontal } from "lucide-react"
 import { useDemo } from "@/app/demo-provider"
 import { Empty, Field, PageHeader, SearchField, Select } from "@/components/common"
 import { DataTable } from "@/components/tables/data-table"
@@ -27,6 +27,7 @@ import {
 } from "@/domain/types"
 import { REASONS } from "@/domain/products/types"
 import { MethodLabel } from "./contact-attribution"
+import { EmailComposer } from "./email-composer"
 import { FollowUpWorkspace, type WorkspaceEntry } from "./follow-up-action"
 
 type Tab = typeof tabs[number][0]
@@ -119,6 +120,7 @@ export function FollowUpReport() {
   const [guideOpen, setGuideOpen] = useState(false)
   const [feedback, setFeedback] = useState("")
   const [drawer, setDrawer] = useState<{ id: string; entry: WorkspaceEntry }>()
+  const [emailTarget, setEmailTarget] = useState<string>()
   const trigger = useRef<HTMLElement>(null)
   const results = useRef<HTMLParagraphElement>(null)
 
@@ -349,16 +351,24 @@ export function FollowUpReport() {
       header: "Action",
       id: "action",
       cell: ({ row: { original: rec } }) => (
-        <span className="follow-up-edit">
-          <Button aria-label="Update Follow-up" aria-haspopup="dialog" type="button" variant="outline" size="icon-sm"
-            onClick={e => open(rec, "record", e.currentTarget)}><Pencil aria-hidden="true" /></Button>
-          <span className="follow-up-edit-tooltip" aria-hidden="true">Update Follow-up</span>
+        <span className="follow-up-action-group">
+          <span className="follow-up-edit">
+            <Button aria-label="Compose Email" aria-haspopup="dialog" type="button" variant="outline" size="icon-sm"
+              onClick={() => setEmailTarget(rec.customerId)}><Mail aria-hidden="true" /></Button>
+            <span className="follow-up-edit-tooltip" aria-hidden="true">Compose Email</span>
+          </span>
+          <span className="follow-up-edit">
+            <Button aria-label="Update Follow-up" aria-haspopup="dialog" type="button" variant="outline" size="icon-sm"
+              onClick={e => open(rec, "record", e.currentTarget)}><Pencil aria-hidden="true" /></Button>
+            <span className="follow-up-edit-tooltip" aria-hidden="true">Update Follow-up</span>
+          </span>
         </span>
       ),
     },
   ], [open, copyMobile, date])
 
   const drawerRec = drawer ? recordMap.get(drawer.id) : undefined
+  const emailRec = emailTarget ? recordMap.get(emailTarget) : undefined
   const filterKey = JSON.stringify([tab, customerId, segmentParam, callbackParam, scopeParam, todayParam, filters])
 
   return <>
@@ -560,6 +570,19 @@ export function FollowUpReport() {
         entry={drawer.entry}
         onClose={close}
         onSaved={() => setFeedback("Follow-up saved to " + drawerRec.account.customer.name + "’s history.")}
+      />
+    )}
+    {emailTarget && emailRec && (
+      <EmailComposer
+        key={emailTarget}
+        customerId={emailRec.customerId}
+        companyName={emailRec.account.customer.name}
+        initialEmail={emailRec.account.customer.email ?? ""}
+        record={emailRec}
+        staffName={authUser?.name ?? ""}
+        senderCompany={state.settings.companyName || "Office Bazzar"}
+        onClose={() => setEmailTarget(undefined)}
+        onLogged={msg => setFeedback(msg)}
       />
     )}
   </>

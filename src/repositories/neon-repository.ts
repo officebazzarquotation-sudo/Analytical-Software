@@ -332,6 +332,76 @@ export async function loginWithPassword(payload: { email: string; password: stri
   return (await readJson<{ user: AuthUser }>(response)).user
 }
 
+export interface CustomerEmailContext {
+  customerId: string
+  email: string
+  altEmails: string[]
+  contactPerson: string
+  valueTier: string
+  valueCategory: string
+  unsubscribed: boolean
+  recentEmail: { date: string; email: string } | null
+  zohoConfigured: boolean
+}
+
+export async function fetchCustomerEmailContext(customerId: string, email?: string): Promise<CustomerEmailContext> {
+  const qs = email ? `?email=${encodeURIComponent(email)}` : ""
+  const response = await fetch(`/__ob/api/email/context/${encodeURIComponent(customerId)}${qs}`, {
+    cache: "no-store",
+    credentials: "same-origin",
+  })
+  return readJson<CustomerEmailContext>(response)
+}
+
+export async function saveCustomerEmailApi(customerId: string, email: string): Promise<{ email: string; syncRevision: string }> {
+  const response = await fetch("/__ob/api/email/contact", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ customerId, email }),
+    cache: "no-store",
+    credentials: "same-origin",
+  })
+  return readJson<{ email: string; syncRevision: string }>(response)
+}
+
+export async function logCustomerEmailApi(payload: {
+  customerId: string
+  toEmail: string
+  subject: string
+  templateKey: string
+  followUpBy?: string
+  saveEmail?: boolean
+  purchaseDate?: string | null
+}): Promise<SyncedState | null> {
+  const response = await fetch("/__ob/api/email/log", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    cache: "no-store",
+    credentials: "same-origin",
+  })
+  const data = await readJson<{
+    ok: boolean
+    patch?: Partial<SyncedState> & { customerId?: string; customer?: SyncedState["customers"][number] }
+  }>(response)
+  if (cachedState && data.patch) {
+    const updatedCustomer = data.patch.customer
+    cachedState = {
+      ...cachedState,
+      ...(data.patch.syncRevision ? { syncRevision: data.patch.syncRevision } : {}),
+      ...(data.patch.followUps ? { followUps: data.patch.followUps } : {}),
+      ...(updatedCustomer ? {
+        customers: cachedState.customers.map(c => c.id === updatedCustomer.id ? updatedCustomer : c),
+      } : {}),
+    }
+    if (activeCacheKey && cachedState.syncRevision) {
+      void writeCachedSnapshot(activeCacheKey, cachedState.syncRevision, cachedState)
+    }
+    return cachedState
+  }
+  return null
+}
+
 export async function saveUserTheme(theme: "light" | "dark"): Promise<"light" | "dark"> {
   const response = await fetch("/__ob/api/auth/theme", {
     method: "PATCH",

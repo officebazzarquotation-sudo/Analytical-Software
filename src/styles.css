@@ -1540,3 +1540,126 @@ body:has(.follow-up-drawer) .ai-fab {
     height: min(74dvh, 600px);
   }
 }
+
+/* Follow-up Email Composer & table action pairing */
+.follow-up-action-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.email-composer-dialog {
+  width: min(640px, calc(100vw - 24px));
+  max-height: min(90dvh, 820px);
+  padding: 0;
+  gap: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.email-composer-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+}
+.email-composer-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: 650;
+}
+.email-composer-body {
+  padding: 16px 20px;
+  overflow-y: auto;
+  display: grid;
+  gap: 12px;
+}
+.email-template-row {
+  display: grid;
+  gap: 8px;
+}
+.email-suggested-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--primary);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border: 1px solid color-mix(in srgb, var(--primary) 35%, transparent);
+}
+.email-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.email-banner-warn {
+  background: color-mix(in srgb, #d97706 14%, transparent);
+  border: 1px solid color-mix(in srgb, #d97706 40%, transparent);
+  color: var(--foreground);
+}
+.email-banner-danger {
+  background: color-mix(in srgb, #dc2626 14%, transparent);
+  border: 1px solid color-mix(in srgb, #dc2626 42%, transparent);
+  color: var(--foreground);
+}
+.email-save-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--foreground);
+  cursor: pointer;
+}
+.email-alt-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.email-cc-chip {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--foreground);
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.email-cc-chip.active,
+.email-cc-chip:hover {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.email-message-box {
+  min-height: 190px;
+  line-height: 1.5;
+  resize: vertical;
+  font-family: inherit;
+}
+.email-zoho-note {
+  margin: 0;
+  font-style: italic;
+}
+.email-composer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px 20px;
+  border-top: 1px solid var(--border);
+  background: var(--card);
+}
