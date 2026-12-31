@@ -1,5 +1,5 @@
 import { Suspense, useEffect, useState } from "react"
-import { BadgeIndianRupee, BarChart3, Bell, CalendarClock, ChartNoAxesColumnIncreasing, Check, ChevronRight, Database, FileSpreadsheet, LayoutDashboard, LogOut, Menu, Package, PanelLeftClose, PanelLeftOpen, PhoneCall, Settings2, UploadCloud, UsersRound } from "lucide-react"
+import { BadgeIndianRupee, BarChart3, Bell, CalendarClock, ChartNoAxesColumnIncreasing, Check, ChevronRight, Database, FileSpreadsheet, LayoutDashboard, LogOut, Menu, Moon, Package, PanelLeftClose, PanelLeftOpen, PhoneCall, Settings2, Sun, UploadCloud, UsersRound } from "lucide-react"
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom"
 import { messageOf, useDemo } from "@/app/demo-provider"
 import { notifications } from "@/services/selectors"
@@ -61,6 +61,25 @@ function NotificationPanel() {
       </ul>
     </PopoverContent>
   </Popover>
+}
+
+function ThemeToggle() {
+  const { theme, toggleTheme } = useDemo()
+  const isDark = theme === "dark"
+  const label = isDark ? "Switch to light mode" : "Switch to dark mode"
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon"
+      aria-label={label}
+      aria-pressed={isDark}
+      title={label}
+      onClick={() => void toggleTheme()}
+    >
+      {isDark ? <Sun size={18} /> : <Moon size={18} />}
+    </Button>
+  )
 }
 
 export function Shell() {
@@ -142,6 +161,7 @@ export function Shell() {
         <div className="topbar-right">
           <span className="topbar-demo">{modeTitle}{authUser ? " · " + (authUser.role === "owner" ? "Owner" : "Staff") : ""}</span>
           <NotificationPanel />
+          <ThemeToggle />
           {authUser && <Button variant="ghost" size="icon" aria-label="Sign out" title={"Sign out (" + authUser.name + ")"} onClick={() => void signOut()}><LogOut size={17} /></Button>}
           <span className="topbar-divider profile-divider" />
           {isStaff

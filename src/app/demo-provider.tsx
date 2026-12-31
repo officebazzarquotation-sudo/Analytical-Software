@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button"
 import { openWorkspace } from "@/repositories/local-workspace"
 import {
   fetchAuthState, fetchSyncRevision, loadNeonWorkspace, logoutSession,
-  neonRepository, setNeonCacheContext,
+  neonRepository, saveUserTheme, setNeonCacheContext,
   type AuthUser, type LoadProgress, type SyncedState,
 } from "@/repositories/neon-repository"
 import { AuthGate } from "@/components/auth/auth-gate"
@@ -23,6 +23,28 @@ const demoRepository = createLocalRepository({
 })
 
 export type WorkspaceMode = "demo" | "local" | "neon"
+export type ThemeMode = "light" | "dark"
+
+function themeStorageKey(userId: string | null | undefined) {
+  return `ob-theme:${userId || "local"}`
+}
+
+function readStoredTheme(userId: string | null | undefined): ThemeMode | undefined {
+  try {
+    const raw = window.localStorage.getItem(themeStorageKey(userId))
+    return raw === "light" || raw === "dark" ? raw : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function writeStoredTheme(userId: string | null | undefined, theme: ThemeMode) {
+  try {
+    window.localStorage.setItem(themeStorageKey(userId), theme)
+  } catch {
+    // Ignore storage quota or private-mode errors.
+  }
+}
 
 interface DemoContextValue {
   state: DemoState
@@ -35,6 +57,8 @@ interface DemoContextValue {
   date: (value: string | null) => string
   authMode: WorkspaceMode
   authUser: AuthUser | null
+  theme: ThemeMode
+  toggleTheme: () => Promise<void>
   signOut: () => Promise<void>
 }
 
@@ -73,6 +97,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState("")
   const [recovering, setRecovering] = useState(false)
   const [today, setToday] = useState(businessToday)
+  const [userTheme, setUserTheme] = useState<ThemeMode | undefined>(undefined)
   const syncRevisionRef = useRef<string | undefined>(undefined)
   const authModeRef = useRef<WorkspaceMode>("demo")
   authModeRef.current = authMode
@@ -116,6 +141,8 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       }
       setNeonCacheContext(auth.user)
       setAuthUser(auth.user)
+      setUserTheme(auth.user.theme ?? readStoredTheme(auth.user.id))
+      if (auth.user.theme) writeStoredTheme(auth.user.id, auth.user.theme)
       setRepository(neonRepository)
       setAuthPending(false)
       const loaded = await loadNeonWorkspace(auth.syncRevision, setProgress)
@@ -177,14 +204,38 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     }
   }, [authMode, authUser, applyLoaded])
 
+  const activeTheme: ThemeMode = userTheme ?? authUser?.theme ?? readStoredTheme(authUser?.id) ?? state?.settings.theme ?? "dark"
+
   useEffect(() => {
-    document.documentElement.classList.toggle("dark", state?.settings.theme === "dark")
-    document.documentElement.style.colorScheme = state?.settings.theme ?? "light"
-  }, [state?.settings.theme])
+    document.documentElement.classList.toggle("dark", activeTheme === "dark")
+    document.documentElement.style.colorScheme = activeTheme
+  }, [activeTheme])
+
+  const toggleTheme = useCallback(async () => {
+    const previous = activeTheme
+    const next: ThemeMode = previous === "dark" ? "light" : "dark"
+    setUserTheme(next)
+    writeStoredTheme(authUser?.id, next)
+    if (authMode === "neon" && authUser) {
+      setAuthUser(current => current ? { ...current, theme: next } : current)
+      try {
+        const saved = await saveUserTheme(next)
+        setUserTheme(saved)
+        writeStoredTheme(authUser.id, saved)
+        setAuthUser(current => current ? { ...current, theme: saved } : current)
+      } catch {
+        setUserTheme(previous)
+        writeStoredTheme(authUser.id, previous)
+        setAuthUser(current => current ? { ...current, theme: previous } : current)
+      }
+    }
+  }, [activeTheme, authMode, authUser])
 
   async function onAuthenticated(user: AuthUser) {
     setNeonCacheContext(user)
     setAuthUser(user)
+    setUserTheme(user.theme ?? readStoredTheme(user.id))
+    if (user.theme) writeStoredTheme(user.id, user.theme)
     setNeedsSetup(false)
     setRepository(neonRepository)
     setError("")
@@ -201,6 +252,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     await logoutSession()
     syncRevisionRef.current = undefined
     setAuthUser(null)
+    setUserTheme(undefined)
     setState(undefined)
     setPeriod(undefined)
   }
@@ -238,7 +290,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   return <DemoContext.Provider value={{
     state, overview, repository, commit, period, setPeriod, today,
     date: value => formatDate(value, state.settings.dateFormat),
-    authMode, authUser, signOut,
+    authMode, authUser, theme: activeTheme, toggleTheme, signOut,
   }}>{children}</DemoContext.Provider>
 }
 

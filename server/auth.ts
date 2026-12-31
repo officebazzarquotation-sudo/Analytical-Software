@@ -10,6 +10,7 @@ export interface SessionUser {
   email: string
   role: UserRole
   active: boolean
+  theme?: "light" | "dark"
 }
 
 export const SESSION_COOKIE = "ob_session"
@@ -93,7 +94,7 @@ export async function getSessionUser(
   if (!token) return null
   const tokenHash = hashToken(token)
   const rows = await sql.query(
-    `SELECT u.id, u.name, u.email, u.role, u.active
+    `SELECT u.id, u.name, u.email, u.role, u.active, u.theme_preference
        FROM user_sessions s
        JOIN app_users u ON u.id = s.user_id
       WHERE s.token_hash = $1
@@ -102,9 +103,16 @@ export async function getSessionUser(
       LIMIT 1`,
     [tokenHash],
   )
-  const row = rows[0] as { id: string; name: string; email: string; role: UserRole; active: boolean } | undefined
+  const row = rows[0] as { id: string; name: string; email: string; role: UserRole; active: boolean; theme_preference?: "light" | "dark" | null } | undefined
   if (!row) return null
-  return { id: row.id, name: row.name, email: row.email, role: row.role, active: row.active }
+  return {
+    id: row.id,
+    name: row.name,
+    email: row.email,
+    role: row.role,
+    active: row.active,
+    ...(row.theme_preference === "light" || row.theme_preference === "dark" ? { theme: row.theme_preference } : {}),
+  }
 }
 
 export async function deleteSession(sql: NeonQueryFunction<false, false>, request: IncomingMessage): Promise<void> {

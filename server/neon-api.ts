@@ -50,6 +50,9 @@ const loginSchema = z.object({
   email: loginIdField,
   password: z.string().min(1, "Enter your password.").max(200),
 })
+const themePreferenceSchema = z.object({
+  theme: z.enum(["light", "dark"]),
+})
 const createUserSchema = setupSchema.extend({
   role: z.enum(["owner", "staff"]),
 })
@@ -198,13 +201,13 @@ export async function handleNeonApi(
         return
       }
       const rows = await sql.query(
-        `SELECT id, name, email, role, active, password_hash
+        `SELECT id, name, email, role, active, password_hash, theme_preference
            FROM app_users
           WHERE lower(email) = $1 OR lower(name) = $1 OR lower(id) = $1
           LIMIT 1`,
         [parsed.data.email],
       )
-      const user = rows[0] as (SessionUser & { password_hash: string | null }) | undefined
+      const user = rows[0] as (SessionUser & { password_hash: string | null; theme_preference?: "light" | "dark" | null }) | undefined
       if (!user || !user.active || !verifyPassword(parsed.data.password, user.password_hash)) {
         sendJson(request, response, 401, { error: "Invalid login ID or password." })
         return
@@ -212,7 +215,10 @@ export async function handleNeonApi(
       const token = await createSession(sql, user.id, String(request.headers["user-agent"] ?? ""))
       setSessionCookie(response, request, token)
       sendJson(request, response, 200, {
-        user: { id: user.id, name: user.name, email: user.email, role: user.role, active: user.active },
+        user: {
+          id: user.id, name: user.name, email: user.email, role: user.role, active: user.active,
+          ...(user.theme_preference === "light" || user.theme_preference === "dark" ? { theme: user.theme_preference } : {}),
+        },
       })
       return
     }
@@ -233,6 +239,21 @@ export async function handleNeonApi(
 
     if (method === "GET" && path === "/sync") {
       sendJson(request, response, 200, await getSyncState(sql))
+      return
+    }
+
+    // Per-user theme preference (any authenticated Owner or Staff updates only their own row)
+    if (method === "PATCH" && path === "/auth/theme") {
+      const parsed = themePreferenceSchema.safeParse(await readBody(request))
+      if (!parsed.success) {
+        sendJson(request, response, 400, { error: parsed.error.issues[0].message })
+        return
+      }
+      await sql.query(
+        `UPDATE app_users SET theme_preference = $2 WHERE id = $1`,
+        [user.id, parsed.data.theme],
+      )
+      sendJson(request, response, 200, { theme: parsed.data.theme })
       return
     }
 

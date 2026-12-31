@@ -14,6 +14,7 @@ export interface AuthUser {
   email: string
   role: UserRole
   active: boolean
+  theme?: "light" | "dark"
   created_at?: string
 }
 
@@ -329,6 +330,18 @@ export async function loginWithPassword(payload: { email: string; password: stri
     credentials: "same-origin",
   })
   return (await readJson<{ user: AuthUser }>(response)).user
+}
+
+export async function saveUserTheme(theme: "light" | "dark"): Promise<"light" | "dark"> {
+  const response = await fetch("/__ob/api/auth/theme", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ theme }),
+    cache: "no-store",
+    credentials: "same-origin",
+  })
+  const data = await readJson<{ theme: "light" | "dark" }>(response)
+  return data.theme
 }
 
 export async function logoutSession(): Promise<void> {

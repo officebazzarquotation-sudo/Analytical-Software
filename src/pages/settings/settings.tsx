@@ -151,11 +151,12 @@ export function SettingsPage() {
           </Select></Field>
         </div>
         <fieldset className="theme-field">
-          <legend>Theme preference</legend>
+          <legend>Default theme (for accounts without a personal preference)</legend>
           {(["light", "dark"] as const).map(theme => <label key={theme} className={"theme-option " + (draft.theme === theme ? "selected" : "")}>
             <input type="radio" name="theme" value={theme} checked={draft.theme === theme} onChange={() => setDraft({ ...draft, theme })} />
             {theme === "light" ? <Sun size={17} /> : <Moon size={17} />}{theme === "light" ? "Light" : "Dark"}
           </label>)}
+          <small className="cell-note">Use the sun/moon button next to notifications in the top bar to switch your own theme.</small>
         </fieldset>
         <div><Button type="submit" disabled={!changed || busy}>{busy ? "Saving…" : "Save preferences"}</Button></div>
       </form>

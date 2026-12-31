@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS app_users (
   role text NOT NULL CHECK (role IN ('owner', 'staff')),
   password_hash text,
   active boolean NOT NULL DEFAULT true,
+  theme_preference text CHECK (theme_preference IN ('light', 'dark')),
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
