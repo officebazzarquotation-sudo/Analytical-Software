@@ -7,6 +7,9 @@ import {
   computeMarketingPerformance,
   computeSuggestedFollowUp,
   DEFAULT_V2_CONFIG,
+  effectiveCoverageDate,
+  LAST_PURCHASE_BUCKETS,
+  lastPurchaseBucket,
   mapOutcomeToLegacyResponse,
 } from "../../src/domain/follow-ups/v2"
 import { customerOverview } from "../../src/services/selectors"
@@ -232,5 +235,26 @@ describe("Follow-up Management V2", () => {
     // Pre-existing invoice BEFORE follow-up MUST NOT be attributed
     expect(perf.byMarketer.find(m => m.person === "Divya")?.verifiedRevenuePaise).toBe(0)
     expect(perf.byMarketer.find(m => m.person === "Sowmiya")?.verifiedRevenuePaise).toBe(perf.verifiedRevenuePaise)
+  })
+
+  it("classifies last-purchase buckets accurately and excludes 0–30 days and missing invoices", () => {
+    const asOf = "2026-12-29"
+    expect(LAST_PURCHASE_BUCKETS.map(b => b.key)).toEqual(["1-2m", "2-3m", "3-4m", "4-6m", "6-12m", "12m+"])
+    expect(lastPurchaseBucket(null, asOf)).toBeNull()
+    expect(lastPurchaseBucket("2026-12-29", asOf)).toBeNull() // 0d
+    expect(lastPurchaseBucket("2026-11-29", asOf)).toBeNull() // 30d excluded
+    expect(lastPurchaseBucket("2026-11-28", asOf)).toBe("1-2m") // 31d
+    expect(lastPurchaseBucket("2026-10-30", asOf)).toBe("1-2m") // 60d
+    expect(lastPurchaseBucket("2026-10-29", asOf)).toBe("2-3m") // 61d
+    expect(lastPurchaseBucket("2026-09-30", asOf)).toBe("2-3m") // 90d
+    expect(lastPurchaseBucket("2026-09-29", asOf)).toBe("3-4m") // 91d
+    expect(lastPurchaseBucket("2026-08-31", asOf)).toBe("3-4m") // 120d
+    expect(lastPurchaseBucket("2026-08-30", asOf)).toBe("4-6m") // 121d
+    expect(lastPurchaseBucket("2026-07-02", asOf)).toBe("4-6m") // 180d
+    expect(lastPurchaseBucket("2026-07-01", asOf)).toBe("6-12m") // 181d
+    expect(lastPurchaseBucket("2025-12-29", asOf)).toBe("6-12m") // 365d
+    expect(lastPurchaseBucket("2025-12-28", asOf)).toBe("12m+") // 366d
+    expect(effectiveCoverageDate("2026-12-29", "2027-01-02")).toBe("2026-12-29")
+    expect(effectiveCoverageDate("", "2027-01-02")).toBe("2027-01-02")
   })
 })

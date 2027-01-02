@@ -777,6 +777,13 @@ textarea.control { height: auto; min-height: 84px; padding: 8px 10px; resize: ve
 }
 .v2-segment-card:hover, .v2-segment-card.active { border-color: var(--primary); background: var(--accent); color: var(--foreground); }
 .v2-segment-card strong { font-size: 15px; color: var(--foreground); font-variant-numeric: tabular-nums; }
+.v2-buckets-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 7px; }
+@media (max-width: 1200px) { .v2-buckets-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 640px) { .v2-buckets-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.v2-bucket-card { gap: 3px; }
+.v2-bucket-title { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.v2-bucket-title small { font-size: 10.5px; color: var(--muted-foreground); }
+.v2-bucket-sub { font-size: 10.5px; color: var(--muted-foreground); }
 
 .v2-bulk-bar {
   display: flex; flex-wrap: wrap; align-items: center; gap: 10px;

@@ -23,8 +23,12 @@ import { calculateAmounts, inr } from "@/domain/financial/invoices"
 import {
   buildFollowUpV2Records,
   CUSTOMER_SEGMENTS,
+  effectiveCoverageDate,
+  LAST_PURCHASE_BUCKETS,
+  lastPurchaseBucket,
   mapLegacyResponseToOutcome,
   type CustomerSegment,
+  type LastPurchaseBucketKey,
 } from "@/domain/follow-ups/v2"
 import { eventCommunicationMethods } from "@/domain/types"
 import { FollowUpCoverage } from "./follow-up-coverage"
@@ -97,6 +101,32 @@ export function FollowUpDashboard() {
     for (const r of records) counts[r.segment]++
     return counts
   }, [records])
+
+  // B2. Last Purchase Buckets (excludes 0–30d; anchored to confirmed invoice coverage date)
+  const bucketAsOf = useMemo(
+    () => effectiveCoverageDate(state.coverage?.invoice, today),
+    [state.coverage?.invoice, today],
+  )
+  const bucketStats = useMemo(() => {
+    const map: Record<LastPurchaseBucketKey, { total: number; regular: number; repeat: number; uncontacted: number }> = {
+      "1-2m": { total: 0, regular: 0, repeat: 0, uncontacted: 0 },
+      "2-3m": { total: 0, regular: 0, repeat: 0, uncontacted: 0 },
+      "3-4m": { total: 0, regular: 0, repeat: 0, uncontacted: 0 },
+      "4-6m": { total: 0, regular: 0, repeat: 0, uncontacted: 0 },
+      "6-12m": { total: 0, regular: 0, repeat: 0, uncontacted: 0 },
+      "12m+": { total: 0, regular: 0, repeat: 0, uncontacted: 0 },
+    }
+    for (const r of records) {
+      const key = lastPurchaseBucket(r.lastPurchaseDate, bucketAsOf)
+      if (!key) continue
+      const row = map[key]
+      row.total++
+      if (r.distinctPurchaseDates >= 3) row.regular++
+      else row.repeat++
+      if (!r.contactedEver) row.uncontacted++
+    }
+    return map
+  }, [records, bucketAsOf])
 
   // C. Date-filtered communication events (strictly scoped to self for individual staff!)
   const eventsInRange = useMemo(() => {
@@ -277,6 +307,37 @@ export function FollowUpDashboard() {
           <span>All Customers</span>
           <strong>{records.length.toLocaleString("en-IN")}</strong>
         </button>
+      </div>
+    </section>
+
+    {/* B2. Last Purchase Buckets */}
+    <section className="v2-segments-strip" aria-label="Last Purchase Buckets">
+      <div className="fd-section-head">
+        <div className="v2-segments-label"><CalendarDays size={15} aria-hidden="true" /><strong>Last Purchase Buckets</strong></div>
+        <small className="cell-note">Based on confirmed invoice coverage through {date(bucketAsOf)} (excludes 0–30 days).</small>
+      </div>
+      <div className="v2-buckets-grid">
+        {LAST_PURCHASE_BUCKETS.map(bucket => {
+          const stat = bucketStats[bucket.key]
+          return (
+            <button
+              key={bucket.key}
+              type="button"
+              className="v2-segment-card v2-bucket-card"
+              title={`${bucket.hint} (${stat.regular} regular · ${stat.repeat} bought 1–2 times · ${stat.uncontacted} not contacted)`}
+              onClick={() => navigate(`/follow-ups?bucket=${bucket.key}&tab=all&scope=all`)}
+            >
+              <span className="v2-bucket-title">
+                <span>{bucket.label}</span>
+                <small>{bucket.rangeLabel}</small>
+              </span>
+              <strong>{stat.total.toLocaleString("en-IN")}</strong>
+              <small className="v2-bucket-sub">
+                {stat.regular.toLocaleString("en-IN")} reg · {stat.repeat.toLocaleString("en-IN")} repeat
+              </small>
+            </button>
+          )
+        })}
       </div>
     </section>
 

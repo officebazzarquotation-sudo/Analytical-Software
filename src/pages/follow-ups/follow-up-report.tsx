@@ -12,8 +12,12 @@ import { fyLabel } from "@/domain/dates"
 import {
   buildFollowUpV2Records,
   CUSTOMER_SEGMENTS,
+  effectiveCoverageDate,
+  LAST_PURCHASE_BUCKETS,
+  lastPurchaseBucket,
   PRIORITY_LABELS,
   type CustomerSegment,
+  type LastPurchaseBucketKey,
   type V2CustomerRecord,
 } from "@/domain/follow-ups/v2"
 import { followUpTabs as tabs } from "@/domain/follow-ups/workflow"
@@ -127,10 +131,16 @@ export function FollowUpReport() {
   // URL-driven parameters (linked from Follow-up Dashboard cards & segments)
   const customerId = params.get("customer")
   const segmentParam = (params.get("segment") ?? "") as "" | CustomerSegment
+  const rawBucket = params.get("bucket") ?? ""
+  const bucketParam = LAST_PURCHASE_BUCKETS.some(b => b.key === rawBucket) ? (rawBucket as LastPurchaseBucketKey) : ""
   const callbackParam = params.get("callback") ?? ""
   const scopeParam = params.get("scope") ?? ""
   const todayParam = params.get("today") === "1"
   const tab: Tab = tabs.find(([key]) => key === params.get("tab"))?.[0] ?? (customerId ? "all" : "to-contact")
+  const bucketAsOf = useMemo(
+    () => effectiveCoverageDate(state.coverage?.invoice, today),
+    [state.coverage?.invoice, today],
+  )
 
   const records = useMemo(
     () => buildFollowUpV2Records(state, overview, today, { includeFinancialWeight: isOwner }),
@@ -165,26 +175,33 @@ export function FollowUpReport() {
 
   // Determine active record pool (shared across all authorised staff — no assignment restrictions!)
   const pool = useMemo(() => {
-    if (customerId) return records.filter(r => r.customerId === customerId)
-    if (segmentParam) return records.filter(r => r.segment === segmentParam)
-    if (scopeParam === "all" || tab === "all") return records
-    return records.filter(r => r.actionable)
-  }, [records, customerId, segmentParam, scopeParam, tab])
+    let base = records
+    if (customerId) base = base.filter(r => r.customerId === customerId)
+    else {
+      if (segmentParam) base = base.filter(r => r.segment === segmentParam)
+      if (bucketParam) base = base.filter(r => lastPurchaseBucket(r.lastPurchaseDate, bucketAsOf) === bucketParam)
+      if (!segmentParam && !bucketParam && scopeParam !== "all" && tab !== "all") {
+        base = base.filter(r => r.actionable)
+      }
+    }
+    return base
+  }, [records, customerId, segmentParam, bucketParam, bucketAsOf, scopeParam, tab])
 
   const tabCounts = useMemo(() => {
-    const base = customerId
-      ? records.filter(r => r.customerId === customerId)
-      : segmentParam
-        ? records.filter(r => r.segment === segmentParam)
-        : records
+    let base = records
+    if (customerId) base = base.filter(r => r.customerId === customerId)
+    else {
+      if (segmentParam) base = base.filter(r => r.segment === segmentParam)
+      if (bucketParam) base = base.filter(r => lastPurchaseBucket(r.lastPurchaseDate, bucketAsOf) === bucketParam)
+    }
     const out: Record<Tab, number> = {
       "to-contact": 0, "in-progress": 0, "quotation-order": 0, complaint: 0, scheduled: 0, completed: 0, all: base.length,
     }
     for (const r of base) {
-      if (r.actionable || customerId || segmentParam) out[r.tab]++
+      if (r.actionable || customerId || segmentParam || bucketParam) out[r.tab]++
     }
     return out
-  }, [records, customerId, segmentParam])
+  }, [records, customerId, segmentParam, bucketParam, bucketAsOf])
 
   const matches = useMemo(() => {
     const term = filters.search.trim().toLowerCase()
@@ -246,7 +263,7 @@ export function FollowUpReport() {
   }, [pool, tab, todayParam, callbackParam, state.followUps, today, filters, isOwner])
 
   const moreCount = Object.entries(filters).filter(([k, v]) => k !== "search" && Boolean(v)).length
-  const hasAnyFilter = Boolean(customerId || segmentParam || callbackParam || todayParam || scopeParam || Object.values(filters).some(Boolean))
+  const hasAnyFilter = Boolean(customerId || segmentParam || bucketParam || callbackParam || todayParam || scopeParam || Object.values(filters).some(Boolean))
 
   function setFilter<K extends keyof typeof filters>(key: K, value: typeof filters[K]) {
     setFilters(prev => ({ ...prev, [key]: value }))
@@ -376,7 +393,7 @@ export function FollowUpReport() {
 
   const drawerRec = drawer ? recordMap.get(drawer.id) : undefined
   const emailRec = emailTarget ? recordMap.get(emailTarget) : undefined
-  const filterKey = JSON.stringify([tab, customerId, segmentParam, callbackParam, scopeParam, todayParam, filters])
+  const filterKey = JSON.stringify([tab, customerId, segmentParam, bucketParam, callbackParam, scopeParam, todayParam, filters])
 
   return <>
     <PageHeader
@@ -406,6 +423,15 @@ export function FollowUpReport() {
               onChange={e => updateParam({ segment: e.target.value || null, tab: e.target.value ? "all" : tab })}>
               <option value="">All Categories</option>
               {CUSTOMER_SEGMENTS.map(s => <option key={s.key} value={s.key}>{s.label}</option>)}
+            </Select>
+          </Field>
+          <Field label="Last Purchase Bucket">
+            <Select aria-label="Last Purchase Bucket" value={bucketParam}
+              onChange={e => updateParam({ bucket: e.target.value || null, tab: e.target.value ? "all" : tab, scope: e.target.value ? "all" : null })}>
+              <option value="">All Ages</option>
+              {LAST_PURCHASE_BUCKETS.map(b => (
+                <option key={b.key} value={b.key}>{b.label} ({b.rangeLabel})</option>
+              ))}
             </Select>
           </Field>
           <Popover open={guideOpen} onOpenChange={setGuideOpen}>
@@ -539,6 +565,10 @@ export function FollowUpReport() {
           <p ref={results} tabIndex={-1} aria-live="polite">
             {matches.length.toLocaleString("en-IN")} {matches.length === 1 ? "customer" : "customers"}
             {segmentParam && ` · ${CUSTOMER_SEGMENTS.find(s => s.key === segmentParam)?.label}`}
+            {bucketParam && (() => {
+              const b = LAST_PURCHASE_BUCKETS.find(item => item.key === bucketParam)
+              return b ? ` · ${b.label} (${b.rangeLabel})` : ""
+            })()}
             {callbackParam === "today" && " · Due today"}
             {callbackParam === "overdue" && " · Overdue callbacks"}
             {todayParam && " · Completed today"}

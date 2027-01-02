@@ -928,4 +928,43 @@ export function computeMarketingPerformance(
   }
 }
 
+export type LastPurchaseBucketKey = "1-2m" | "2-3m" | "3-4m" | "4-6m" | "6-12m" | "12m+"
+
+export const LAST_PURCHASE_BUCKETS: ReadonlyArray<{
+  key: LastPurchaseBucketKey
+  label: string
+  rangeLabel: string
+  minDays: number
+  maxDays: number | null
+  hint: string
+}> = [
+  { key: "1-2m", label: "1–2 months", rangeLabel: "31–60d", minDays: 31, maxDays: 60, hint: "Fresh reorder reminder" },
+  { key: "2-3m", label: "2–3 months", rangeLabel: "61–90d", minDays: 61, maxDays: 90, hint: "Slipping away — high priority" },
+  { key: "3-4m", label: "3–4 months", rangeLabel: "91–120d", minDays: 91, maxDays: 120, hint: "Win back before cold" },
+  { key: "4-6m", label: "4–6 months", rangeLabel: "121–180d", minDays: 121, maxDays: 180, hint: "Reactivation push" },
+  { key: "6-12m", label: "6–12 months", rangeLabel: "181–365d", minDays: 181, maxDays: 365, hint: "Share updated rate list" },
+  { key: "12m+", label: "12+ months", rangeLabel: "366+d", minDays: 366, maxDays: null, hint: "Start with regular buyers" },
+] as const
+
+export function effectiveCoverageDate(coverageInvoice: string | undefined | null, fallbackToday: string): string {
+  const clean = coverageInvoice?.trim() ?? ""
+  return /^\d{4}-\d{2}-\d{2}$/.test(clean) ? clean : fallbackToday
+}
+
+export function lastPurchaseBucket(
+  lastPurchaseDate: string | null | undefined,
+  asOfDate: string,
+): LastPurchaseBucketKey | null {
+  if (!lastPurchaseDate || !/^\d{4}-\d{2}-\d{2}$/.test(lastPurchaseDate)) return null
+  if (!asOfDate || !/^\d{4}-\d{2}-\d{2}$/.test(asOfDate)) return null
+  const age = daysBetween(lastPurchaseDate, asOfDate)
+  if (age <= 30) return null
+  for (const bucket of LAST_PURCHASE_BUCKETS) {
+    if (age >= bucket.minDays && (bucket.maxDays === null || age <= bucket.maxDays)) {
+      return bucket.key
+    }
+  }
+  return null
+}
+
 export { PROSPECT_REASONS }
