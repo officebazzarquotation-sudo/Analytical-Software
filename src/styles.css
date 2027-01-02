@@ -1663,3 +1663,52 @@ body:has(.follow-up-drawer) .ai-fab {
   border-top: 1px solid var(--border);
   background: var(--card);
 }
+.email-input-with-copy {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.email-input-with-copy .control {
+  flex: 1;
+  min-width: 0;
+}
+.workspace-latest-saved {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--accent) 10%, var(--card));
+}
+.workspace-latest-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+.workspace-latest-note {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--foreground);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.follow-up-outcome-label {
+  display: block;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--primary);
+  margin-top: 2px;
+}
+.follow-up-note-preview {
+  display: block;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}

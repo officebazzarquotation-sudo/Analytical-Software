@@ -37,6 +37,7 @@ import { FollowUpReasonDetails, presentReasons, useReasonPresentation } from "./
 import { MethodLabel } from "./contact-attribution"
 import { EmailComposer } from "./email-composer"
 import { ConversationHistory, PurchaseHistory } from "./workspace-history"
+import { eventCommunicationMethods } from "@/domain/types"
 
 export type WorkspaceEntry = "record" | "reasons" | "purchase" | "history"
 
@@ -463,6 +464,27 @@ export function FollowUpWorkspace({
           </TabsList>
 
           <TabsContent value="record">
+            {last && (
+              <section className="workspace-latest-saved" aria-label="Latest saved follow-up">
+                <div className="workspace-latest-head">
+                  <strong>Latest saved: {last.outcome ?? last.response}</strong>
+                  <Status>{last.status}</Status>
+                </div>
+                <small className="cell-note">
+                  {date(last.contactDate)} · {last.followUpBy ?? "Not recorded"}
+                  {eventCommunicationMethods(last).map(m => <span key={m}> · <MethodLabel method={m} /></span>)}
+                </small>
+                {last.customerRequirements && (
+                  <p className="workspace-latest-note"><strong>Requirement:</strong> {last.customerRequirements}</p>
+                )}
+                <p className="workspace-latest-note">
+                  <strong>Notes:</strong> {last.remarks ? last.remarks : <span className="cell-note">No notes recorded</span>}
+                </p>
+                {last.nextDate && (
+                  <small className="cell-note">Callback: {date(last.nextDate)}{last.nextTime ? ` at ${last.nextTime}` : ""}</small>
+                )}
+              </section>
+            )}
             <form id={formId} className="form-grid workspace-form" noValidate onSubmit={event => { event.preventDefault(); void save() }}>
               <div className="form-columns">
                 <Field label="Follow-up By" error={person !== "custom" ? fieldErrors.followUpBy : undefined}>
@@ -574,8 +596,8 @@ export function FollowUpWorkspace({
         companyName={row.customer.name}
         initialEmail={email}
         record={record}
-        staffName={lockedPerson || (person === "custom" ? customName : person) || authUser?.name || ""}
-        senderCompany={state.settings.companyName || "Office Bazzar"}
+        staffName={lockedPerson || (person === "custom" ? customName : person) || (authUser?.name?.toLowerCase() === "staff" ? "" : authUser?.name) || ""}
+        senderCompany="Office Bazzar"
         onClose={() => setEmailOpen(false)}
         onLogged={msg => setFeedback(msg)}
       />

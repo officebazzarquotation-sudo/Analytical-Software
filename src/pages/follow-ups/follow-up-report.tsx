@@ -321,6 +321,7 @@ export function FollowUpReport() {
       cell: ({ row: { original: rec } }) => {
         const ev = rec.latestEvent
         const methods = eventCommunicationMethods(ev)
+        const outcomeLabel = ev ? (ev.outcome ?? ev.response) : ""
         return ev ? (
           <div className="follow-up-contact">
             <strong>{date(ev.contactDate)}</strong>
@@ -328,6 +329,12 @@ export function FollowUpReport() {
               {ev.followUpBy ?? "Not recorded"}
               {methods.map(m => <span key={m}> · <MethodLabel method={m} /></span>)}
             </small>
+            {outcomeLabel && <span className="follow-up-outcome-label">{outcomeLabel}</span>}
+            {ev.remarks && (
+              <small className="follow-up-note-preview" title={ev.remarks}>
+                {ev.remarks}
+              </small>
+            )}
           </div>
         ) : <span className="cell-note">Not Contacted</span>
       },
@@ -579,8 +586,8 @@ export function FollowUpReport() {
         companyName={emailRec.account.customer.name}
         initialEmail={emailRec.account.customer.email ?? ""}
         record={emailRec}
-        staffName={authUser?.name ?? ""}
-        senderCompany={state.settings.companyName || "Office Bazzar"}
+        staffName={authUser?.name?.toLowerCase() === "staff" ? "" : (authUser?.name ?? "")}
+        senderCompany="Office Bazzar"
         onClose={() => setEmailTarget(undefined)}
         onLogged={msg => setFeedback(msg)}
       />

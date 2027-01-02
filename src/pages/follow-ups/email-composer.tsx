@@ -30,6 +30,20 @@ export interface EmailComposerProps {
   onLogged?: (message: string) => void
 }
 
+const ZOHO_MAIL_IN_URL = "https://workplace.zoho.in/#mail_app/mail/folder/inbox"
+
+function normalizeSenderCompany(raw?: string): string {
+  const clean = raw?.trim() ?? ""
+  if (!clean || /^ob analytical software$/i.test(clean)) return "Office Bazzar"
+  return clean
+}
+
+function normalizeStaffSignature(raw?: string): string {
+  const clean = raw?.trim() ?? ""
+  if (!clean || /^staff$/i.test(clean)) return "Team Office Bazzar"
+  return clean
+}
+
 function buildMailtoUrl(to: string, cc: string, subject: string, body: string): string {
   const params = new URLSearchParams()
   if (cc.trim()) params.set("cc", cc.trim())
@@ -37,6 +51,16 @@ function buildMailtoUrl(to: string, cc: string, subject: string, body: string): 
   params.set("body", body)
   // URLSearchParams encodes spaces as '+', which some mail clients display literally.
   return `mailto:${encodeURIComponent(to.trim())}?${params.toString().replace(/\+/g, "%20")}`
+}
+
+function triggerMailtoSameTab(href: string) {
+  // Using a direct anchor click (no target="_blank") prevents Chrome from spawning a blank mailto tab.
+  const link = document.createElement("a")
+  link.href = href
+  link.style.display = "none"
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
 }
 
 export function EmailComposer({
@@ -72,7 +96,8 @@ export function EmailComposer({
   }, [state.invoices, state.invoiceItems, state.products, customerId])
 
   const lastPurchaseFormatted = record?.lastPurchaseDate ? date(record.lastPurchaseDate) : ""
-  const effectiveStaffName = staffName.trim() || authUser?.name || "Team Office Bazzar"
+  const resolvedSender = normalizeSenderCompany(senderCompany)
+  const effectiveStaffName = normalizeStaffSignature(staffName || authUser?.name)
 
   const [ctx, setCtx] = useState<CustomerEmailContext | null>(null)
   const [loadingCtx, setLoadingCtx] = useState(isNeon)
@@ -91,14 +116,15 @@ export function EmailComposer({
     staffName: effectiveStaffName,
     topProducts,
     occasion: "New Year",
-    senderCompany,
-  }), [suggested, companyName, lastPurchaseFormatted, effectiveStaffName, topProducts, senderCompany])
+    senderCompany: resolvedSender,
+  }), [suggested, companyName, lastPurchaseFormatted, effectiveStaffName, topProducts, resolvedSender])
 
   const [subject, setSubject] = useState(initialRendered.subject)
   const [body, setBody] = useState(initialRendered.body)
   const [manuallyEdited, setManuallyEdited] = useState(false)
 
-  const [copied, setCopied] = useState(false)
+  const [copiedField, setCopiedField] = useState<"" | "to" | "subject" | "body" | "all">("")
+  const [statusNote, setStatusNote] = useState("")
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState("")
 
@@ -126,7 +152,7 @@ export function EmailComposer({
             staffName: effectiveStaffName,
             topProducts,
             occasion,
-            senderCompany,
+            senderCompany: resolvedSender,
           })
           setSubject(next.subject)
           setBody(next.body)
@@ -152,7 +178,7 @@ export function EmailComposer({
       staffName: effectiveStaffName,
       topProducts,
       occasion: nextOccasion,
-      senderCompany,
+      senderCompany: resolvedSender,
     })
     setSubject(rendered.subject)
     setBody(rendered.body)
@@ -178,48 +204,69 @@ export function EmailComposer({
   const selectedTemplate = EMAIL_TEMPLATES.find(t => t.key === templateKey) ?? suggested
   const isSuggested = selectedTemplate.key === suggested.key
 
-  async function handleCopy() {
+  async function copyValue(value: string, field: "to" | "subject" | "body" | "all", note?: string) {
     try {
-      await navigator.clipboard.writeText(`Subject: ${subject}\n\n${body}`)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
+      await navigator.clipboard.writeText(value)
+      setCopiedField(field)
+      if (note) setStatusNote(note)
+      setTimeout(() => setCopiedField(""), 2000)
     } catch {
       setError("Could not copy automatically. Select and copy the text manually.")
     }
   }
 
-  async function handleOpenAndLog() {
+  function validateRecipient(): boolean {
     if (!trimmedTo) {
       setError("Enter the customer's email address first.")
-      return
+      return false
     }
     if (toIsInternal) {
       setError("Internal @officebazzar.com emails cannot be emailed as customers.")
-      return
+      return false
     }
     if (!isValidCustomerEmail(trimmedTo)) {
       setError("Enter a valid company email address.")
-      return
+      return false
     }
     if (unsubscribed) {
       setError("This email address has unsubscribed. Do not send marketing emails.")
-      return
+      return false
     }
     if (!subject.trim()) {
       setError("Enter an email subject.")
-      return
+      return false
     }
-
     setError("")
-    const href = buildMailtoUrl(trimmedTo, ccValue, subject.trim(), body)
-    window.open(href, "_blank", "noopener,noreferrer")
+    return true
+  }
 
+  async function handleOpenZohoMail() {
+    if (!validateRecipient()) return
+    try {
+      await navigator.clipboard.writeText(body)
+      setCopiedField("body")
+      setStatusNote("Message copied! Paste into Zoho Mail, then click 'Mark Sent & Log' after sending.")
+      setTimeout(() => setCopiedField(""), 2500)
+    } catch {
+      setStatusNote("Zoho Mail opened. Use Copy buttons for Subject and Message, then click 'Mark Sent & Log' after sending.")
+    }
+    window.open(ZOHO_MAIL_IN_URL, "_blank", "noopener,noreferrer")
+  }
+
+  function handleOpenHandler() {
+    if (!validateRecipient()) return
+    const href = buildMailtoUrl(trimmedTo, ccValue, subject.trim(), body)
+    triggerMailtoSameTab(href)
+    setStatusNote("Mail compose triggered. After you actually send it in Zoho Mail, click 'Mark Sent & Log'.")
+  }
+
+  async function handleMarkSentAndLog() {
+    if (!validateRecipient()) return
     if (!isNeon) {
-      onLogged?.(`Opened email draft for ${companyName} in your mail app.`)
+      onLogged?.(`Logged email for ${companyName} (demo mode).`)
       onClose()
       return
     }
-
     setSubmitting(true)
     try {
       const updated = await logCustomerEmailApi({
@@ -232,7 +279,7 @@ export function EmailComposer({
         purchaseDate: record?.lastPurchaseDate ?? null,
       })
       if (updated) commit(updated)
-      onLogged?.(`Email opened & logged to ${companyName}’s history${canOfferSave && saveEmail ? " (email saved)" : ""}.`)
+      onLogged?.(`Email logged to ${companyName}’s history${canOfferSave && saveEmail ? " (email saved)" : ""}.`)
       onClose()
     } catch (err) {
       setError(messageOf(err))
@@ -329,16 +376,29 @@ export function EmailComposer({
                   : undefined
             }
           >
-            <input
-              type="email"
-              className="control"
-              placeholder="name@company.com"
-              value={toEmail}
-              onChange={e => {
-                setToEmail(e.target.value)
-                setError("")
-              }}
-            />
+            <div className="email-input-with-copy">
+              <input
+                type="email"
+                className="control"
+                placeholder="name@company.com"
+                value={toEmail}
+                onChange={e => {
+                  setToEmail(e.target.value)
+                  setError("")
+                }}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="icon-sm"
+                title="Copy email address"
+                aria-label="Copy recipient email"
+                disabled={!trimmedTo}
+                onClick={() => void copyValue(trimmedTo, "to", "Recipient email copied.")}
+              >
+                {copiedField === "to" ? <Check size={14} /> : <Copy size={14} />}
+              </Button>
+            </div>
           </Field>
 
           {canOfferSave && (
@@ -382,16 +442,29 @@ export function EmailComposer({
           </Field>
 
           <Field label="Subject">
-            <input
-              type="text"
-              className="control"
-              maxLength={240}
-              value={subject}
-              onChange={e => {
-                setSubject(e.target.value)
-                setManuallyEdited(true)
-              }}
-            />
+            <div className="email-input-with-copy">
+              <input
+                type="text"
+                className="control"
+                maxLength={240}
+                value={subject}
+                onChange={e => {
+                  setSubject(e.target.value)
+                  setManuallyEdited(true)
+                }}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="icon-sm"
+                title="Copy subject"
+                aria-label="Copy email subject"
+                disabled={!subject.trim()}
+                onClick={() => void copyValue(subject, "subject", "Subject copied.")}
+              >
+                {copiedField === "subject" ? <Check size={14} /> : <Copy size={14} />}
+              </Button>
+            </div>
           </Field>
 
           <Field label="Message">
@@ -406,9 +479,11 @@ export function EmailComposer({
             />
           </Field>
 
+          {statusNote && <p className="feedback success" role="status">{statusNote}</p>}
+
           {!ctx?.zohoConfigured && (
             <p className="cell-note email-zoho-note">
-              Direct Zoho Mail sending activates automatically once Office Bazzar Zoho credentials are added.
+              Using Zoho Mail? Click <strong>Open Zoho Mail</strong> (message auto-copied) to paste &amp; send — or enable <em>Settings → System → Mail To Handlers</em> in Zoho Mail once so <strong>Zoho Compose</strong> opens pre-filled. Only click <strong>Mark Sent &amp; Log</strong> after sending.
             </p>
           )}
 
@@ -416,21 +491,29 @@ export function EmailComposer({
         </div>
 
         <footer className="email-composer-footer">
-          <Button type="button" variant="outline" size="sm" onClick={() => void handleCopy()}>
-            {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-            {copied ? "Copied" : "Copy Email"}
-          </Button>
           <div className="inline-actions">
-            <Button type="button" variant="ghost" disabled={submitting} onClick={onClose}>
-              Cancel
+            <Button type="button" variant="outline" size="sm" onClick={() => void copyValue(body, "body", "Message body copied.")}>
+              {copiedField === "body" ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+              {copiedField === "body" ? "Copied" : "Copy Body"}
+            </Button>
+            <Button type="button" variant="outline" size="sm" disabled={!toIsValid || unsubscribed} onClick={handleOpenHandler} title="Requires Zoho Mail To Handler enabled once in Zoho Settings">
+              <Mail size={14} aria-hidden="true" />
+              Zoho Compose
+            </Button>
+          </div>
+          <div className="inline-actions">
+            <Button type="button" variant="outline" size="sm" disabled={!toIsValid || unsubscribed} onClick={() => void handleOpenZohoMail()}>
+              <ExternalLink size={14} aria-hidden="true" />
+              Open Zoho Mail
             </Button>
             <Button
               type="button"
+              size="sm"
               disabled={submitting || !toIsValid || unsubscribed}
-              onClick={() => void handleOpenAndLog()}
+              onClick={() => void handleMarkSentAndLog()}
             >
-              <ExternalLink size={14} aria-hidden="true" />
-              {submitting ? "Logging…" : isNeon ? "Open in Mail App & Log" : "Open in Mail App"}
+              <Check size={14} aria-hidden="true" />
+              {submitting ? "Logging…" : "Mark Sent & Log"}
             </Button>
           </div>
         </footer>

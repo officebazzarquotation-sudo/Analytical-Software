@@ -22260,7 +22260,7 @@ async function logCustomerEmailDb(sql, _role, recordedByUserId, actorAccount, pa
   const contactDate = businessToday();
   const eventId = randomUUID2();
   const createdAt = (/* @__PURE__ */ new Date()).toISOString();
-  const remarks = `Email prepared & opened in mail app to ${cleanEmail} \u2014 Subject: ${cleanSubject}`.slice(0, 500);
+  const remarks = `Email sent via Zoho Mail to ${cleanEmail} \u2014 Subject: ${cleanSubject}`.slice(0, 500);
   if (payload.saveEmail) {
     await sql.query(
       `INSERT INTO email_contacts (customer_id, email, normalized_email, source, verified, import_batch_id, notes, updated_by, updated_at)
@@ -22280,7 +22280,7 @@ async function logCustomerEmailDb(sql, _role, recordedByUserId, actorAccount, pa
       communication_method, communication_methods, contact_date, purchase_date, response, remarks,
       next_date, status, reason_ids, created_at,
       authenticated_account, outcome, next_action, system_generated, credited_user_id
-    ) VALUES ($1,$2,$3,$4,$5,'Email','["Email"]'::jsonb,$6,$7,'Other',$8,NULL,'Contacted','[]'::jsonb,$9,$10,'Customer Contacted','Email sent via mail app',false,$11)`,
+    ) VALUES ($1,$2,$3,$4,$5,'Email','["Email"]'::jsonb,$6,$7,'Other',$8,NULL,'Contacted','[]'::jsonb,$9,$10,'Customer Contacted','Email sent via Zoho Mail',false,$11)`,
     [
       eventId,
       payload.customerId,
@@ -22298,7 +22298,7 @@ async function logCustomerEmailDb(sql, _role, recordedByUserId, actorAccount, pa
   await safeQuery(
     sql,
     `INSERT INTO email_logs (customer_id, recipient_email, subject, template_slug, provider, status, reason)
-     VALUES ($1, $2, $3, $4, 'dry_run', 'sent', 'opened_in_mail_app')`,
+     VALUES ($1, $2, $3, $4, 'dry_run', 'sent', 'sent_via_zoho_mail')`,
     [payload.customerId, cleanEmail, cleanSubject, payload.templateKey.slice(0, 80)]
   );
   await safeQuery(
@@ -22317,7 +22317,7 @@ async function logCustomerEmailDb(sql, _role, recordedByUserId, actorAccount, pa
         toEmail: cleanEmail,
         subject: cleanSubject,
         templateKey: payload.templateKey,
-        via: "mail_app"
+        via: "zoho_mail"
       })
     ]
   );
