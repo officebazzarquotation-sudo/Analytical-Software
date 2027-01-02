@@ -334,7 +334,7 @@ export function FollowUpWorkspace({
   }
 
   async function deletePreviousUpdate(eventId: string) {
-    if (!isOwner || !repository.deleteFollowUp || deletingId) return
+    if (!repository.deleteFollowUp || deletingId) return
     setError("")
     setDeletingId(eventId)
     try {
@@ -526,7 +526,7 @@ export function FollowUpWorkspace({
                           </span>
                           <div className="workspace-previous-actions">
                             <Status>{ev.status}</Status>
-                            {isOwner && repository.deleteFollowUp && (
+                            {repository.deleteFollowUp && (
                               confirmDeleteId === ev.id ? (
                                 <span className="workspace-inline-confirm">
                                   <Button
@@ -555,7 +555,7 @@ export function FollowUpWorkspace({
                                   size="icon-xs"
                                   className="workspace-delete-btn"
                                   aria-label={`Delete Update #${updateNumber}`}
-                                  title="Delete this follow-up update (Owner only)"
+                                  title="Delete this follow-up update"
                                   onClick={() => setConfirmDeleteId(ev.id)}
                                 >
                                   <Trash2 size={13} aria-hidden="true" />

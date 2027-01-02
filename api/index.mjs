@@ -22219,7 +22219,7 @@ async function deleteFollowUpEventDb(sql, actorUserId, actorAccount, customerId,
       actorAccount,
       ev.follow_up_by,
       JSON.stringify({
-        reason: "owner_deleted_entry",
+        reason: "deleted_entry",
         deletedEventId: ev.id,
         deletedContactDate: ev.contact_date,
         deletedOutcome: ev.outcome ?? ev.response,
@@ -25497,7 +25497,6 @@ async function handleNeonApi(request, response, rawPath, options) {
           return;
         }
         case "deleteFollowUpEvent": {
-          if (!requireOwner(user, response, request)) return;
           const patch = await deleteFollowUpEventDb(
             sql,
             user.id,

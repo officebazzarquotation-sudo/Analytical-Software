@@ -658,7 +658,6 @@ export async function handleNeonApi(
           return
         }
         case "deleteFollowUpEvent": {
-          if (!requireOwner(user, response, request)) return
           const patch = await deleteFollowUpEventDb(
             sql, user.id, user.name || user.email,
             identifier.parse(args[0]),

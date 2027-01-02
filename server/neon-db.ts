@@ -1509,7 +1509,7 @@ export async function deleteFollowUpEventDb(
       actorAccount,
       ev.follow_up_by,
       JSON.stringify({
-        reason: "owner_deleted_entry",
+        reason: "deleted_entry",
         deletedEventId: ev.id,
         deletedContactDate: ev.contact_date,
         deletedOutcome: ev.outcome ?? ev.response,
