@@ -145,6 +145,7 @@ export function FollowUpWorkspace({
   const [verificationDraft, setVerificationDraft] = useState<VerificationStatus>(meta?.verificationStatus ?? "unverified")
   const [prospectReasonDraft, setProspectReasonDraft] = useState<ProspectReason | "">(meta?.prospectReason ?? "")
   const [verificationNotes, setVerificationNotes] = useState(meta?.verificationNotes ?? "")
+  const [showAllPrevious, setShowAllPrevious] = useState(false)
 
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [error, setError] = useState("")
@@ -162,6 +163,10 @@ export function FollowUpWorkspace({
   const events = useMemo(() => state.followUps.filter(event => event.customerId === row.customer.id), [state.followUps, row.customer.id])
   const reasonDetails = useMemo(() => showReasons ? presentReasons(row, account.purchase) : [], [showReasons, row, account])
   const last = events.at(-1)
+  const activeTab = record?.tab ?? row.tab
+  const showPreviousUpdates = activeTab !== "to-contact" && events.length > 0
+  const visiblePrevious = showAllPrevious ? events : events.slice(-3)
+  const hiddenPreviousCount = Math.max(0, events.length - visiblePrevious.length)
   const suggestion = useMemo(
     () => outcome ? computeSuggestedFollowUp(outcome, contactDate, config) : null,
     [outcome, contactDate, config],
@@ -464,25 +469,74 @@ export function FollowUpWorkspace({
           </TabsList>
 
           <TabsContent value="record">
-            {last && (
-              <section className="workspace-latest-saved" aria-label="Latest saved follow-up">
-                <div className="workspace-latest-head">
-                  <strong>Latest saved: {last.outcome ?? last.response}</strong>
-                  <Status>{last.status}</Status>
+            {showPreviousUpdates && (
+              <section className="workspace-previous-section" aria-label="Previous follow-up updates">
+                <div className="workspace-previous-heading">
+                  <strong>Previous Follow-up Updates ({events.length})</strong>
+                  {hiddenPreviousCount > 0 && (
+                    <button
+                      type="button"
+                      className="text-link"
+                      onClick={() => setShowAllPrevious(true)}
+                    >
+                      Show {hiddenPreviousCount} earlier
+                    </button>
+                  )}
+                  {showAllPrevious && events.length > 3 && (
+                    <button
+                      type="button"
+                      className="text-link"
+                      onClick={() => setShowAllPrevious(false)}
+                    >
+                      Show latest 3
+                    </button>
+                  )}
                 </div>
-                <small className="cell-note">
-                  {date(last.contactDate)} · {last.followUpBy ?? "Not recorded"}
-                  {eventCommunicationMethods(last).map(m => <span key={m}> · <MethodLabel method={m} /></span>)}
-                </small>
-                {last.customerRequirements && (
-                  <p className="workspace-latest-note"><strong>Requirement:</strong> {last.customerRequirements}</p>
-                )}
-                <p className="workspace-latest-note">
-                  <strong>Notes:</strong> {last.remarks ? last.remarks : <span className="cell-note">No notes recorded</span>}
-                </p>
-                {last.nextDate && (
-                  <small className="cell-note">Callback: {date(last.nextDate)}{last.nextTime ? ` at ${last.nextTime}` : ""}</small>
-                )}
+                <div className="workspace-previous-list">
+                  {visiblePrevious.map((ev, idx) => {
+                    const updateNumber = events.length - visiblePrevious.length + idx + 1
+                    const methods = eventCommunicationMethods(ev)
+                    return (
+                      <article className="workspace-previous-card" key={ev.id}>
+                        <div className="workspace-latest-head">
+                          <span className="workspace-previous-meta">
+                            <strong>Update #{updateNumber}</strong>
+                            <small className="cell-note">
+                              {" · "}{date(ev.contactDate)}{" · "}{ev.followUpBy ?? "Not recorded"}
+                              {methods.map(m => <span key={m}> · <MethodLabel method={m} /></span>)}
+                            </small>
+                          </span>
+                          <Status>{ev.status}</Status>
+                        </div>
+                        <div className="workspace-previous-grid">
+                          <div className="workspace-previous-field">
+                            <span className="workspace-previous-label">Follow-up Outcome</span>
+                            <div className="workspace-previous-value">{ev.outcome ?? ev.response}</div>
+                          </div>
+                          <div className="workspace-previous-field">
+                            <span className="workspace-previous-label">Follow-up Notes</span>
+                            <div className="workspace-previous-value workspace-previous-notes">
+                              {ev.remarks ? ev.remarks : <span className="cell-note">No notes recorded</span>}
+                            </div>
+                          </div>
+                        </div>
+                        {ev.customerRequirements && (
+                          <p className="workspace-latest-note">
+                            <strong>Requirement:</strong> {ev.customerRequirements}
+                          </p>
+                        )}
+                        {ev.nextDate && (
+                          <small className="cell-note">
+                            Callback: {date(ev.nextDate)}{ev.nextTime ? ` at ${ev.nextTime}` : ""}
+                          </small>
+                        )}
+                      </article>
+                    )
+                  })}
+                </div>
+                <div className="workspace-new-update-divider">
+                  <span>New Follow-up Update</span>
+                </div>
               </section>
             )}
             <form id={formId} className="form-grid workspace-form" noValidate onSubmit={event => { event.preventDefault(); void save() }}>
