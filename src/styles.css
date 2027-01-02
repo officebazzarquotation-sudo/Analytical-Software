@@ -1704,6 +1704,23 @@ body:has(.follow-up-drawer) .ai-fab {
   gap: 2px;
   font-size: 12.5px;
 }
+.workspace-previous-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.workspace-inline-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.workspace-delete-btn {
+  color: var(--muted-foreground);
+}
+.workspace-delete-btn:hover {
+  color: #dc2626;
+}
 .workspace-previous-grid {
   display: grid;
   gap: 6px;

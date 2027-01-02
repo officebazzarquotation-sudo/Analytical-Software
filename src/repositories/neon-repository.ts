@@ -202,6 +202,18 @@ export const neonRepository: DemoRepository = {
         : current.customerMeta,
     }))
   },
+  deleteFollowUp: async (customerId, eventId) => {
+    const res = await workspaceCall<{
+      ok: true
+      patch: { syncRevision: string; customerId: string; followUps: FollowUpEvent[] }
+    }>("deleteFollowUpEvent", [customerId, eventId])
+    const { syncRevision, followUps } = res.patch
+    return applyPatch(current => ({
+      ...current,
+      syncRevision,
+      followUps: [...current.followUps.filter(ev => ev.customerId !== customerId), ...followUps],
+    }))
+  },
   saveCustomerMobiles: async (...args) => {
     const res = await workspaceCall<{ ok: true; patch: { syncRevision: string; customer: Customer } }>("saveCustomerMobiles", args)
     const { syncRevision, customer } = res.patch

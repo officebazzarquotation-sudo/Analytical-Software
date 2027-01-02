@@ -22168,6 +22168,77 @@ async function loadCustomerAuditLogDb(sql, customerId) {
   );
   return { entries: rows.map(mapAuditRow) };
 }
+async function deleteFollowUpEventDb(sql, actorUserId, actorAccount, customerId, eventId) {
+  const found = await sql.query(
+    `SELECT id, task_id, follow_up_by, contact_date::text AS contact_date,
+            outcome, response, remarks, status
+       FROM follow_up_events
+      WHERE id = $1 AND customer_id = $2
+      LIMIT 1`,
+    [eventId, customerId]
+  );
+  const ev = found[0];
+  if (!ev) throw new Error("Follow-up update was not found.");
+  await sql.query(
+    `DELETE FROM follow_up_events WHERE id = $1 AND customer_id = $2`,
+    [eventId, customerId]
+  );
+  if (ev.task_id) {
+    const remainingForTask = await sql.query(
+      `SELECT id, status, next_date::text AS next_date
+         FROM follow_up_events
+        WHERE task_id = $1 AND customer_id = $2
+        ORDER BY created_at DESC, id DESC
+        LIMIT 1`,
+      [ev.task_id, customerId]
+    );
+    const latest = remainingForTask[0];
+    if (latest) {
+      await safeQuery(
+        sql,
+        `UPDATE follow_up_tasks
+            SET latest_event_id = $2, status = $3, next_date = $4, updated_at = now()
+          WHERE id = $1 AND customer_id = $5`,
+        [ev.task_id, latest.id, latest.status, latest.next_date, customerId]
+      );
+    } else {
+      await safeQuery(
+        sql,
+        `DELETE FROM follow_up_tasks WHERE id = $1 AND customer_id = $2`,
+        [ev.task_id, customerId]
+      );
+    }
+  }
+  await safeQuery(
+    sql,
+    `INSERT INTO follow_up_audit_log (customer_id, action_type, actor_user_id, actor_account, follow_up_by, details)
+     VALUES ($1, 'status_changed', $2, $3, $4, $5::jsonb)`,
+    [
+      customerId,
+      actorUserId,
+      actorAccount,
+      ev.follow_up_by,
+      JSON.stringify({
+        reason: "owner_deleted_entry",
+        deletedEventId: ev.id,
+        deletedContactDate: ev.contact_date,
+        deletedOutcome: ev.outcome ?? ev.response,
+        deletedStatus: ev.status,
+        deletedRemarks: ev.remarks
+      })
+    ]
+  );
+  await bumpSync(sql);
+  const [sync, events] = await Promise.all([
+    getSyncState(sql),
+    loadFollowUpEvents(sql, customerId)
+  ]);
+  return {
+    syncRevision: sync.revision,
+    customerId,
+    followUps: events.map(mapFollowUp)
+  };
+}
 function parseEmailContactNotes(raw) {
   if (typeof raw !== "string" || !raw.trim()) return { person: "", tier: "", cat: "", alt: [] };
   try {
@@ -25422,6 +25493,18 @@ async function handleNeonApi(request, response, rawPath, options) {
               });
             }
           }
+          sendJson(request, response, 200, { ok: true, patch });
+          return;
+        }
+        case "deleteFollowUpEvent": {
+          if (!requireOwner(user, response, request)) return;
+          const patch = await deleteFollowUpEventDb(
+            sql,
+            user.id,
+            user.name || user.email,
+            identifier.parse(args[0]),
+            identifier.parse(args[1])
+          );
           sendJson(request, response, 200, { ok: true, patch });
           return;
         }

@@ -30,6 +30,7 @@ export interface DemoRepository {
   confirmImportDeletion?(id: string, revision: string): Promise<DemoState>
   load(): Promise<DemoState>
   saveFollowUp(customerId: string, purchaseDate: string | null, input: FollowUpInput, expectedReasonIds?: string[], mobileEdit?: MobileEdit, submissionId?: string, v2Extra?: FollowUpV2ExtraInput): Promise<DemoState>
+  deleteFollowUp?(customerId: string, eventId: string): Promise<DemoState>
   saveCustomerMobiles(customerId: string, edit: MobileEdit): Promise<DemoState>
   saveCustomerContact?(customerId: string, mobiles: string[], email: string): Promise<DemoState>
   saveFollowUpV2Config?(config: Partial<FollowUpV2Config>): Promise<DemoState>

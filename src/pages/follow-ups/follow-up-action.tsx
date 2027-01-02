@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react"
-import { Copy, Mail, MessageSquare, Pencil, Phone, PhoneCall, X } from "lucide-react"
+import { Copy, Mail, MessageSquare, Pencil, Phone, PhoneCall, Trash2, X } from "lucide-react"
 import { messageOf, useDemo } from "@/app/demo-provider"
 import { Field, Select, Status } from "@/components/common"
 import { Button } from "@/components/ui/button"
@@ -146,6 +146,8 @@ export function FollowUpWorkspace({
   const [prospectReasonDraft, setProspectReasonDraft] = useState<ProspectReason | "">(meta?.prospectReason ?? "")
   const [verificationNotes, setVerificationNotes] = useState(meta?.verificationNotes ?? "")
   const [showAllPrevious, setShowAllPrevious] = useState(false)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
 
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [error, setError] = useState("")
@@ -331,6 +333,22 @@ export function FollowUpWorkspace({
     catch { setFeedback("Select text to copy manually.") }
   }
 
+  async function deletePreviousUpdate(eventId: string) {
+    if (!isOwner || !repository.deleteFollowUp || deletingId) return
+    setError("")
+    setDeletingId(eventId)
+    try {
+      const next = await repository.deleteFollowUp(row.customer.id, eventId)
+      commit(next)
+      setConfirmDeleteId(null)
+      setFeedback("Previous follow-up update deleted.")
+    } catch (problem) {
+      setError(messageOf(problem))
+    } finally {
+      setDeletingId(null)
+    }
+  }
+
   const primaryMobile = mobileBefore[0]
   const email = row.customer.email?.trim() || ""
 
@@ -506,7 +524,45 @@ export function FollowUpWorkspace({
                               {methods.map(m => <span key={m}> · <MethodLabel method={m} /></span>)}
                             </small>
                           </span>
-                          <Status>{ev.status}</Status>
+                          <div className="workspace-previous-actions">
+                            <Status>{ev.status}</Status>
+                            {isOwner && repository.deleteFollowUp && (
+                              confirmDeleteId === ev.id ? (
+                                <span className="workspace-inline-confirm">
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={deletingId === ev.id}
+                                    onClick={() => setConfirmDeleteId(null)}
+                                  >
+                                    Cancel
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="destructive"
+                                    disabled={deletingId === ev.id}
+                                    onClick={() => void deletePreviousUpdate(ev.id)}
+                                  >
+                                    {deletingId === ev.id ? "Deleting…" : "Delete"}
+                                  </Button>
+                                </span>
+                              ) : (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  className="workspace-delete-btn"
+                                  aria-label={`Delete Update #${updateNumber}`}
+                                  title="Delete this follow-up update (Owner only)"
+                                  onClick={() => setConfirmDeleteId(ev.id)}
+                                >
+                                  <Trash2 size={13} aria-hidden="true" />
+                                </Button>
+                              )
+                            )}
+                          </div>
                         </div>
                         <div className="workspace-previous-grid">
                           <div className="workspace-previous-field">

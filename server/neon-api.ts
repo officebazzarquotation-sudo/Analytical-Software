@@ -19,6 +19,7 @@ import {
   loadBootstrapState, loadCustomerAuditLogDb, loadCustomerEmailContextDb, loadInvoicesChunk, loadItemsChunk,
   loadProductRateHistoryDb, loadProductRatesDb, loadWorkspaceState, logCustomerEmailDb,
   markNotificationsReadDb, overrideCustomerPriorityDb, previewImportDeletionDb,
+  deleteFollowUpEventDb,
   saveCustomerContactDb, saveCustomerEmailDb, saveCustomerMobilesDb, saveFollowUpDb, saveFollowUpV2ConfigDb,
   saveProductDb, saveSettingsDb, updateCustomerVerificationDb,
 } from "./neon-db"
@@ -653,6 +654,16 @@ export async function handleNeonApi(
               ).catch(() => {})
             }
           }
+          sendJson(request, response, 200, { ok: true, patch })
+          return
+        }
+        case "deleteFollowUpEvent": {
+          if (!requireOwner(user, response, request)) return
+          const patch = await deleteFollowUpEventDb(
+            sql, user.id, user.name || user.email,
+            identifier.parse(args[0]),
+            identifier.parse(args[1]),
+          )
           sendJson(request, response, 200, { ok: true, patch })
           return
         }
