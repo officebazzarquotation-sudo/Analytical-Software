@@ -30,7 +30,7 @@ export interface EmailComposerProps {
   onLogged?: (message: string) => void
 }
 
-const ZOHO_MAIL_IN_URL = "https://workplace.zoho.in/#mail_app/mail/folder/inbox"
+const ZOHO_MAIL_IN_URL = "https://workplace.zoho.in/#mail_app/compose"
 
 function normalizeSenderCompany(raw?: string): string {
   const clean = raw?.trim() ?? ""
